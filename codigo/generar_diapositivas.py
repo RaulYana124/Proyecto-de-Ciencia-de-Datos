@@ -336,7 +336,12 @@ for i, (titulo, segundos, texto) in enumerate(SLIDES, 1):
     prs.slides[i - 1].notes_slide.notes_text_frame.text = texto
 
 pptx_path = OUTDIR / "Diapositivas_Sustentacion.pptx"
-prs.save(pptx_path)
+try:
+    prs.save(pptx_path)
+except PermissionError:
+    # El archivo esta abierto en PowerPoint: se guarda una version nueva.
+    pptx_path = OUTDIR / "Diapositivas_Sustentacion_v2.pptx"
+    prs.save(pptx_path)
 
 total = sum(seg for _, seg, _ in SLIDES)
 md = ["# Guion para el video de sustentación (≤ 10 min)", "",

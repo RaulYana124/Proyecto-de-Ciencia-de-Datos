@@ -1,6 +1,7 @@
 # Guion para el video de sustentación (≤ 10 min)
 
-Texto para leer tal cual. Tiempo total estimado: **9 minutos y 5 segundos**.
+Lee el texto de cada diapositiva. El guion completo también está en las notas del orador del PPTX.
+Tiempo total estimado: **9 min 25 s**.
 
 > No improvisar cifras: todo número mencionado es fuente secundaria o simulación rotulada.
 
