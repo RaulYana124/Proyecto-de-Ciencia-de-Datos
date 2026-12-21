@@ -579,5 +579,10 @@ fld = OxmlElement("w:fldSimple")
 fld.set(qn("w:instr"), "PAGE")
 fp._p.append(fld)
 
-doc.save(OUT)
+try:
+    doc.save(OUT)
+except PermissionError:
+    # El archivo esta abierto en Word: se guarda una version nueva.
+    OUT = OUT.with_name(OUT.stem + "_v2.docx")
+    doc.save(OUT)
 print("Informe generado:", OUT)
