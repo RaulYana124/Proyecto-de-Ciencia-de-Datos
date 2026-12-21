@@ -203,8 +203,8 @@ p(doc, "Aplicación al análisis del conocimiento y actitud materna frente a inf
 doc.add_paragraph()
 
 add_table(doc, ["Campo", "Dato"], [
-    ["Estudiante", "[Nombre y Apellidos del Estudiante]"],
-    ["Código de Matrícula", "[Código de Matrícula]"],
+    ["Estudiante", "Raúl Bernabé Yana Machaca"],
+    ["Código de Matrícula", "266146"],
     ["ORCID", "https://orcid.org/0009-0002-7792-3981"],
     ["Correo", "raulyana@est.unap.edu.pe"],
     ["Video de Sustentación (≤10 min)",

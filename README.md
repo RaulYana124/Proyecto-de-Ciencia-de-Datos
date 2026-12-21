@@ -52,7 +52,7 @@ No se copió el repositorio de ningún otro estudiante: hacerlo sería atribuirs
 
 ## Pendiente **solo** del estudiante (no se inventó)
 
-1. Completar en la portada: **nombre y apellidos**, **código de matrícula**. El correo ya quedó registrado como `raulyana@est.unap.edu.pe`.
+1. Datos de la portada ya completados: **Raúl Bernabé Yana Machaca**, código **266146**, correo `raulyana@est.unap.edu.pe` y ORCID `https://orcid.org/0009-0002-7792-3981`.
 2. Grabar el **video de sustentación ≤ 10 min** y pegar el enlace público (YouTube No Listado/Oculto o Google Drive) con permiso de *«cualquier persona con el enlace»*. Si queda privado, la nota de sustentación es **0**.
 3. Reemplazar el **QR placeholder** de la primera página por el QR del enlace definitivo.
 4. Pegar la **URL del repositorio de código** si el curso la solicita.
