@@ -1,0 +1,87 @@
+{
+  "semilla": 20261221,
+  "n_muestras": 240,
+  "advertencia": "Datos SINTETICOS con fines academicos. No son registros del hospital ni resultados empiricos.",
+  "experimentos": {
+    "conocimiento": {
+      "mejor_modelo": "Ridge",
+      "ajustes": {
+        "RLM": {},
+        "KNNR": {
+          "n_neighbors": 9
+        },
+        "DTR": {
+          "max_depth": 3,
+          "min_samples_leaf": 5
+        },
+        "RFR": {
+          "max_depth": 8
+        },
+        "ANNR": {
+          "alpha": 0.001,
+          "hidden_layer_sizes": [
+            16
+          ]
+        },
+        "Ridge": {
+          "alpha": 10.0
+        },
+        "GradientBoosting": {
+          "learning_rate": 0.05,
+          "n_estimators": 100
+        }
+      },
+      "n_train": 167,
+      "n_val": 36,
+      "n_test": 37,
+      "bp_lm": 1.163781663521581,
+      "bp_p": 0.28068263515753644,
+      "resumen_medias": {
+        "media_objetivo": 5.052083333333333,
+        "media_score_actitud": 6.05,
+        "pct_actitud_positiva": 80.41666666666667,
+        "pct_conocimiento_bueno": 15.416666666666668
+      }
+    },
+    "actitud": {
+      "mejor_modelo": "Ridge",
+      "ajustes": {
+        "RLM": {},
+        "KNNR": {
+          "n_neighbors": 9
+        },
+        "DTR": {
+          "max_depth": 3,
+          "min_samples_leaf": 5
+        },
+        "RFR": {
+          "max_depth": 8
+        },
+        "ANNR": {
+          "alpha": 0.01,
+          "hidden_layer_sizes": [
+            16
+          ]
+        },
+        "Ridge": {
+          "alpha": 10.0
+        },
+        "GradientBoosting": {
+          "learning_rate": 0.05,
+          "n_estimators": 100
+        }
+      },
+      "n_train": 167,
+      "n_val": 36,
+      "n_test": 37,
+      "bp_lm": 0.09343404519644416,
+      "bp_p": 0.7598560463837809,
+      "resumen_medias": {
+        "media_objetivo": 6.05,
+        "media_score_actitud": 6.05,
+        "pct_actitud_positiva": 80.41666666666667,
+        "pct_conocimiento_bueno": 15.416666666666668
+      }
+    }
+  }
+}

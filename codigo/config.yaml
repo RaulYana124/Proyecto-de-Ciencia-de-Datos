@@ -1,0 +1,54 @@
+# Configuración del framework reproducible - Proyecto Integrador ICD (UNA-Puno)
+# Toda ejecución usa semilla fija. Los datos modelados son SIMULADOS (ver README).
+
+semilla: 20261221
+n_muestras: 240
+
+rutas:
+  datos_sinteticos: datos/dataset_sintetico.csv
+  datos_secundarios: datos/datos_secundarios_minsa.csv
+  figuras: figuras
+  resultados: resultados
+
+# Objetivo principal (continuo, escala 0-8 del instrumento de Neyra García, 2024)
+target_primary: score_conocimiento
+features_primary:
+  - edad_madre
+  - escolaridad
+  - ocupacion
+  - estado_civil
+  - edad_niño
+  - sexo_niño
+  - score_actitud_cognitiva
+  - score_actitud_conductual
+  - score_actitud_afectiva
+
+# Objetivo complementario (continuo, escala 0-9 del instrumento)
+target_secondary: score_actitud
+features_secondary:
+  - edad_madre
+  - escolaridad
+  - ocupacion
+  - estado_civil
+  - edad_niño
+  - sexo_niño
+  - score_prevencion
+  - score_manifestaciones
+  - score_factores
+  - score_complicaciones
+
+split:
+  train: 0.70
+  val: 0.15
+  test: 0.15
+
+cv_folds: 5
+
+modelos:
+  - RLM
+  - KNNR
+  - DTR
+  - RFR
+  - ANNR
+  - Ridge
+  - GradientBoosting
