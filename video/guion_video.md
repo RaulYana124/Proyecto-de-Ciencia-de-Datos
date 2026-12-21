@@ -6,7 +6,7 @@ Texto para leer tal cual. Tiempo total estimado: **9 minutos y 5 segundos**.
 
 ## Diapositiva 1 — 1. Presentación  (~65 s)
 
-Buenos días. Soy Raúl Bernabé Yana Machaca, estudiante de Ingeniería de Inteligencia Artificial y Ciencia de Datos de la Universidad Nacional del Altiplano. Presento el proyecto integrador: un pipeline de extremo a extremo de ciencia de datos y modelado de regresión, aplicado al análisis del conocimiento y la actitud materna frente a infecciones respiratorias agudas en menores de cinco años. Mi código de matrícula es 266146 y mi ORCID es 0009, cero, cero dos, siete, siete uno, tres, cero, uno.
+Buenos días. Soy Raúl Bernabé Yana Machaca, estudiante de Ingeniería de Inteligencia Artificial y Ciencia de Datos de la Universidad Nacional del Altiplano. Presento el proyecto integrador: un pipeline de extremo a extremo de ciencia de datos y modelado de regresión, aplicado al análisis del conocimiento y la actitud materna frente a infecciones respiratorias agudas en menores de cinco años. Mi código de matrícula es 266146 y mi ORCID es cero, cero, cero nueve, guion, cero, cero, cero dos, guion, siete, siete, nueve, dos, guion, tres, nueve, ocho, uno.
 
 ## Diapositiva 2 — 2. El problema y el antecedente  (~65 s)
 
