@@ -35,6 +35,11 @@ seg = {
 }
 EXP = resumen["experimentos"]
 REPO_URL = "https://github.com/TU-USUARIO/proyecto-integrador-icd"  # REEMPLAZAR por el repo real del estudiante
+VIDEO_LOCAL = "video/Grabacion.mp4"
+VIDEO_DURACION = "00:04:41"
+VIDEO_ESTADO = "ENLACE PÚBLICO PENDIENTE (archivo local: " + VIDEO_LOCAL + ")"
+QR_TEXTO = ("PENDIENTE: subir Grabacion.mp4 a YouTube (No Listado) o Google Drive "
+            "y pegar aqui el enlace publico con acceso para cualquier persona.")
 
 
 # ---------------------------------------------------------------- helpers
@@ -169,14 +174,12 @@ def make_flow_diagram(path):
 
 
 def make_qr_placeholder(path):
-    img = Image.new("RGB", (420, 420), "white")
-    d = ImageDraw.Draw(img)
-    d.rectangle([8, 8, 411, 411], outline=(31, 59, 99), width=4)
-    for x in range(30, 400, 40):
-        d.rectangle([x, 30, x + 28, 58], fill=(31, 59, 99))
-        d.rectangle([30, x, 58, x + 28], fill=(31, 59, 99))
-    d.text((60, 200), "QR DEL VIDEO", fill=(192, 57, 43))
-    d.text((60, 220), "(pegar aquí)", fill=(192, 57, 43))
+    """QR real con texto de estado: se regenera al obtener el enlace publico."""
+    import qrcode
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=9, border=2)
+    qr.add_data(QR_TEXTO)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="#0F2A43", back_color="white")
     img.save(path)
 
 
@@ -208,17 +211,17 @@ add_table(doc, ["Campo", "Dato"], [
     ["ORCID", "https://orcid.org/0009-0002-7792-3981"],
     ["Correo", "raulyana@est.unap.edu.pe"],
     ["Video de Sustentación (≤10 min)",
-     "[Pegar enlace público YouTube No Listado o Google Drive]"],
+     VIDEO_LOCAL + " · duración " + VIDEO_DURACION + " · " + VIDEO_ESTADO],
     ["Repositorio de código (si el curso lo solicita)",
      REPO_URL + "  (REEMPLAZAR por tu URL real)"],
     ["Fecha de entrega", "Lunes 21 de diciembre de 2026, 11:00 hrs (estricto)"],
 ], widths=[5.0, 11.5], fontsize=9.5)
 
 doc.add_paragraph()
-make_qr_placeholder(FIG / "qr_placeholder.png")
-doc.add_picture(str(FIG / "qr_placeholder.png"), width=Cm(3.6))
+make_qr_placeholder(FIG / "qr_sustentacion.png")
+doc.add_picture(str(FIG / "qr_sustentacion.png"), width=Cm(3.6))
 doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
-p(doc, "Código QR del video de sustentación (reemplazar por el QR del enlace definitivo).",
+p(doc, "Código QR provisional: codifica el estado del enlace. Regenerar con la URL pública definitiva.",
   size=8, italic=True, align=WD_ALIGN_PARAGRAPH.CENTER)
 
 nota(doc, "NOTA DE INTEGRIDAD ACADÉMICA: no se dispone de base de datos primaria ni de acceso a los "
@@ -467,11 +470,14 @@ add_table(doc, ["Condición", "Estado en este paquete"], [
     ["Informe físico impreso y anillado/encuadernado", "Documento DOCX listo para imprimir y encuadernar"],
     ["Enlace al repositorio de código (si el curso lo solicita)",
      "Carpeta codigo/ incluida y versionada localmente; pegar en " + REPO_URL + " tu URL real (marcado como REEMPLAZAR)"],
-    ["Código QR en la primera página hacia el video", "Recuadro QR placeholder: reemplazar por el QR definitivo"],
-    ["Video visible en la primera página", "Enlace placeholder en portada: pegar URL definitiva"],
-    ["Duración del video ≤ 10 minutos (estricta)", "Pendiente de grabación por el estudiante"],
+    ["Código QR en la primera página hacia el video",
+     "QR provisional generado; regenerar con la URL pública definitiva"],
+    ["Video visible en la primera página",
+     "Grabación realizada: " + VIDEO_LOCAL + ". El enlace público aún debe pegarse en la portada."],
+    ["Duración del video ≤ 10 minutos (estricta)",
+     "Cumplido: " + VIDEO_DURACION + " (verificado en el archivo MP4)"],
     ["Permisos: YouTube No Listado/Oculto o Google Drive, acceso a cualquier persona con el enlace",
-     "Pendiente de configuración; si el video queda privado, la nota de sustentación es 0"],
+     "PENDIENTE: subir el MP4 y compartirlo públicamente; si queda privado, la nota de sustentación es 0"],
 ], widths=[8.0, 8.5], fontsize=8.5)
 p(doc, "Contenido que debe explicar el video: el pipeline, las decisiones de EDA, los modelos "
        "(RLM, KNNR, DTR, RFR, ANNR y complementarios), las métricas (R², MSE, RMSE, MAE, MAPE) y los "
