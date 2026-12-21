@@ -36,9 +36,23 @@ py 'codigo\generar_informe.py'
 
 La semilla fija garantiza que las mismas ejecuciones reproduzcan idénticamente tablas y figuras.
 
+## Repositorio de código
+
+Ya existe un repositorio Git **local** en esta carpeta con un primer commit (`1d48b36`). La URL que aparece en la portada del informe (`https://github.com/TU-USUARIO/proyecto-integrador-icd`) es un **marcador de posición**, no un enlace real. Para obtener tu URL definitiva:
+
+```powershell
+# 1) Crear el repo vacío en github.com (sin README ni licencia)
+# 2) Desde esta carpeta:
+git remote add origin https://github.com/TU-USUARIO/TU-REPO.git
+git push -u origin main
+# 3) Copiar esa URL y reemplazarla en la portada del DOCX y en la sección 5
+```
+
+No se copió el repositorio de ningún otro estudiante: hacerlo sería atribuirse código ajeno.
+
 ## Pendiente **solo** del estudiante (no se inventó)
 
-1. Completar en la portada: **nombre y apellidos**, **código de matrícula**, **correo @unap.edu.pe**.
+1. Completar en la portada: **nombre y apellidos**, **código de matrícula**. El correo ya quedó registrado como `raulyana@est.unap.edu.pe`.
 2. Grabar el **video de sustentación ≤ 10 min** y pegar el enlace público (YouTube No Listado/Oculto o Google Drive) con permiso de *«cualquier persona con el enlace»*. Si queda privado, la nota de sustentación es **0**.
 3. Reemplazar el **QR placeholder** de la primera página por el QR del enlace definitivo.
 4. Pegar la **URL del repositorio de código** si el curso la solicita.
