@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from docx import Document
-from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -56,6 +56,29 @@ EXP = resumen["experimentos"]
 CAL = resumen.get("calidad_datos", {})
 
 
+FONT_NAME = "Times New Roman"
+BLACK = RGBColor(0x00, 0x00, 0x00)
+
+
+def set_run_font(run, size=None, bold=None, italic=None, color=BLACK):
+    run.font.name = FONT_NAME
+    rPr = run._r.get_or_add_rPr()
+    rFonts = rPr.find(qn("w:rFonts"))
+    if rFonts is None:
+        rFonts = OxmlElement("w:rFonts")
+        rPr.insert(0, rFonts)
+    for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+        rFonts.set(qn(attr), FONT_NAME)
+    if size is not None:
+        run.font.size = Pt(size)
+    if bold is not None:
+        run.bold = bold
+    if italic is not None:
+        run.italic = italic
+    if color is not None:
+        run.font.color.rgb = color
+
+
 def set_cell_shading(cell, color):
     tcPr = cell._tc.get_or_add_tcPr()
     shd = OxmlElement("w:shd")
@@ -63,22 +86,29 @@ def set_cell_shading(cell, color):
     tcPr.append(shd)
 
 
-def add_hyperlink(paragraph, url, text=None, size=9):
+def add_hyperlink(paragraph, url, text=None, size=10, color_hex="000000", underline=False):
     part = paragraph.part
     r_id = part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True)
     hyperlink = OxmlElement("w:hyperlink")
     hyperlink.set(qn("r:id"), r_id)
     new_run = OxmlElement("w:r")
     rPr = OxmlElement("w:rPr")
+    rFonts = OxmlElement("w:rFonts")
+    for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+        rFonts.set(qn(attr), FONT_NAME)
+    rPr.append(rFonts)
     color = OxmlElement("w:color")
-    color.set(qn("w:val"), "1155CC")
+    color.set(qn("w:val"), color_hex)
     rPr.append(color)
     u = OxmlElement("w:u")
-    u.set(qn("w:val"), "single")
+    u.set(qn("w:val"), "single" if underline else "none")
     rPr.append(u)
     sz = OxmlElement("w:sz")
     sz.set(qn("w:val"), str(int(size * 2)))
     rPr.append(sz)
+    szcs = OxmlElement("w:szCs")
+    szcs.set(qn("w:val"), str(int(size * 2)))
+    rPr.append(szcs)
     new_run.append(rPr)
     t = OxmlElement("w:t")
     t.text = text or url
@@ -88,8 +118,20 @@ def add_hyperlink(paragraph, url, text=None, size=9):
     return hyperlink
 
 
-def add_table(doc, headers, rows, widths=None, fontsize=8.5, shade="DDEBF7", highlight_rows=None, link_cells=None):
-    """Crea tabla; link_cells es un dict {(fila_datos, col): url} para celdas con hipervínculo."""
+def _parece_numero(v) -> bool:
+    s = str(v).strip()
+    if not s or len(s) > 14:
+        return False
+    try:
+        float(s.replace("%", ""))
+        return True
+    except ValueError:
+        return False
+
+
+def add_table(doc, headers, rows, widths=None, fontsize=9.5, shade="E8E8E8", highlight_rows=None, link_cells=None):
+    """Crea tabla académica sobria: cabecera gris claro, texto Times New Roman negro."""
+    fs = max(float(fontsize), 9.0)
     highlight_rows = set(highlight_rows or [])
     link_cells = link_cells or {}
     t = doc.add_table(rows=1, cols=len(headers))
@@ -99,26 +141,32 @@ def add_table(doc, headers, rows, widths=None, fontsize=8.5, shade="DDEBF7", hig
     for i, htxt in enumerate(headers):
         hdr[i].text = str(htxt)
         set_cell_shading(hdr[i], shade)
+        hdr[i].vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
         for par in hdr[i].paragraphs:
+            par.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            par.paragraph_format.space_before = Pt(2)
+            par.paragraph_format.space_after = Pt(2)
             for r in par.runs:
-                r.bold = True
-                r.font.size = Pt(fontsize)
+                set_run_font(r, size=fs, bold=True, italic=False)
     for ridx, row in enumerate(rows):
         cells = t.add_row().cells
         for i, v in enumerate(row):
             cell = cells[i]
             cell.text = "" if v is None else str(v)
+            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
             par = cell.paragraphs[0]
+            par.paragraph_format.space_before = Pt(1.5)
+            par.paragraph_format.space_after = Pt(1.5)
+            par.paragraph_format.line_spacing = 1.05
+            par.alignment = WD_ALIGN_PARAGRAPH.CENTER if _parece_numero(v) else WD_ALIGN_PARAGRAPH.LEFT
             if (ridx, i) in link_cells:
                 par.clear()
-                add_hyperlink(par, link_cells[(ridx, i)], str(v), size=fontsize)
+                add_hyperlink(par, link_cells[(ridx, i)], str(v), size=fs)
             else:
                 for r in par.runs:
-                    r.font.size = Pt(fontsize)
-                    if ridx in highlight_rows:
-                        r.bold = True
+                    set_run_font(r, size=fs, bold=(ridx in highlight_rows), italic=False)
             if ridx in highlight_rows:
-                set_cell_shading(cell, "F2F7FC")
+                set_cell_shading(cell, "F5F5F5")
     # Encabezado repetido en cada página y filas que no se parten entre páginas
     for ridx, row in enumerate(t.rows):
         trPr = row._tr.get_or_add_trPr()
@@ -135,32 +183,95 @@ def add_table(doc, headers, rows, widths=None, fontsize=8.5, shade="DDEBF7", hig
     return t
 
 
+def bloque_datos_portada(doc, items, link_cells=None):
+    """Bloque limpio sin bordes ni fila 'Campo/Dato' para la portada formal."""
+    link_cells = link_cells or {}
+    t = doc.add_table(rows=0, cols=2)
+    t.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t.autofit = False
+    tblPr = t._tbl.tblPr
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        el = OxmlElement(f"w:{edge}")
+        el.set(qn("w:val"), "none")
+        el.set(qn("w:sz"), "0")
+        el.set(qn("w:space"), "0")
+        el.set(qn("w:color"), "auto")
+        borders.append(el)
+    tblPr.append(borders)
+    for ridx, (label, value) in enumerate(items):
+        cells = t.add_row().cells
+        trPr = t.rows[-1]._tr.get_or_add_trPr()
+        trPr.append(OxmlElement("w:cantSplit"))
+        cells[0].width = Cm(5.2)
+        cells[1].width = Cm(11.2)
+        p0 = cells[0].paragraphs[0]
+        p0.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        p0.paragraph_format.space_after = Pt(5)
+        r0 = p0.add_run(label + ":")
+        set_run_font(r0, size=11, bold=True)
+        p1 = cells[1].paragraphs[0]
+        p1.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        p1.paragraph_format.space_after = Pt(5)
+        p1.paragraph_format.line_spacing = 1.05
+        if ridx in link_cells:
+            add_hyperlink(p1, link_cells[ridx], str(value), size=10.5)
+        else:
+            r1 = p1.add_run(str(value))
+            set_run_font(r1, size=10.5)
+    return t
+
+
 def h(doc, text, level=1):
     par = doc.add_heading(text, level=level)
+    par.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    par.paragraph_format.space_before = Pt(12 if level == 1 else 9)
+    par.paragraph_format.space_after = Pt(4)
+    par.paragraph_format.keep_with_next = True
+    par.paragraph_format.keep_together = True
+    par.paragraph_format.line_spacing = 1.05
+    pPr = par._p.get_or_add_pPr()
+    prPr = pPr.find(qn("w:rPr"))
+    if prPr is None:
+        prPr = OxmlElement("w:rPr")
+        pPr.append(prPr)
+    for child in list(prPr):
+        prPr.remove(child)
+    rf = OxmlElement("w:rFonts")
+    for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+        rf.set(qn(attr), FONT_NAME)
+    prPr.append(rf)
+    b_el = OxmlElement("w:b")
+    prPr.append(b_el)
+    c_el = OxmlElement("w:color")
+    c_el.set(qn("w:val"), "000000")
+    prPr.append(c_el)
+    for tag in ("w:sz", "w:szCs"):
+        el = OxmlElement(tag)
+        el.set(qn("w:val"), "24")
+        prPr.append(el)
     for r in par.runs:
-        r.font.color.rgb = RGBColor(0x1F, 0x3B, 0x63)
+        set_run_font(r, size=12, bold=True, italic=False)
     return par
 
 
-def p(doc, text, bold=False, italic=False, size=10.5, align=None, color=None, space_after=6):
+def p(doc, text, bold=False, italic=False, size=11, align=None, color=None, space_after=6):
     par = doc.add_paragraph()
     run = par.add_run(text)
-    run.bold = bold
-    run.italic = italic
-    run.font.size = Pt(size)
-    if color:
-        run.font.color.rgb = RGBColor(*color)
-    if align is not None:
-        par.alignment = align
+    set_run_font(run, size=size, bold=bold, italic=italic, color=color or BLACK)
+    par.alignment = align if align is not None else WD_ALIGN_PARAGRAPH.JUSTIFY
+    par.paragraph_format.line_spacing = 1.15
     par.paragraph_format.space_after = Pt(space_after)
     return par
 
 
-def bullet(doc, text, level=0, size=10):
+def bullet(doc, text, level=0, size=11):
     style = "List Bullet" if level == 0 else "List Bullet 2"
     par = doc.add_paragraph(text, style=style)
     for r in par.runs:
-        r.font.size = Pt(size)
+        set_run_font(r, size=size)
+    par.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    par.paragraph_format.line_spacing = 1.15
     par.paragraph_format.space_after = Pt(3)
     return par
 
@@ -169,13 +280,14 @@ def nota(doc, text):
     tbl = doc.add_table(rows=1, cols=1)
     tbl.style = "Table Grid"
     c = tbl.cell(0, 0)
-    set_cell_shading(c, "EBF5FB")
+    set_cell_shading(c, "F2F2F2")
     c.text = text
     for par in c.paragraphs:
+        par.paragraph_format.space_before = Pt(3)
+        par.paragraph_format.space_after = Pt(3)
+        par.paragraph_format.line_spacing = 1.1
         for r in par.runs:
-            r.font.size = Pt(9)
-            r.italic = True
-            r.font.color.rgb = RGBColor(0x1F, 0x4E, 0x79)
+            set_run_font(r, size=10, italic=True)
     doc.add_paragraph().paragraph_format.space_after = Pt(0)
     return tbl
 
@@ -185,9 +297,50 @@ def fig(doc, filename, caption, width=15.0):
     if not path.exists():
         raise FileNotFoundError(f"Falta figura requerida por el informe: {path}")
     doc.add_picture(str(path), width=Cm(width))
-    doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
-    cp = p(doc, caption, italic=True, size=8.5, align=WD_ALIGN_PARAGRAPH.CENTER)
-    cp.paragraph_format.space_after = Pt(8)
+    ipar = doc.paragraphs[-1]
+    ipar.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    ipar.paragraph_format.keep_with_next = True
+    ipar.paragraph_format.space_before = Pt(6)
+    ipar.paragraph_format.space_after = Pt(2)
+    cp = p(doc, caption, italic=True, size=10, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
+    return cp
+
+
+def normalizar_fuentes(doc):
+    """Garantiza Times New Roman negro en todo el documento (cuerpo, tablas, enlaces y pie)."""
+    def fix_paragraph(par, default_size):
+        for r in par.runs:
+            set_run_font(r, size=r.font.size.pt if r.font.size else default_size,
+                         bold=r.bold, italic=r.italic, color=BLACK)
+        for r_el in par._p.iter(qn("w:r")):
+            rPr = r_el.find(qn("w:rPr"))
+            if rPr is None:
+                rPr = OxmlElement("w:rPr")
+                r_el.insert(0, rPr)
+            rFonts = rPr.find(qn("w:rFonts"))
+            if rFonts is None:
+                rFonts = OxmlElement("w:rFonts")
+                rPr.insert(0, rFonts)
+            for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+                rFonts.set(qn(attr), FONT_NAME)
+            col = rPr.find(qn("w:color"))
+            if col is None:
+                col = OxmlElement("w:color")
+                rPr.append(col)
+            col.set(qn("w:val"), "000000")
+
+    for par in doc.paragraphs:
+        fix_paragraph(par, 11)
+    for tbl in doc.tables:
+        for row in tbl.rows:
+            for cell in row.cells:
+                for par in cell.paragraphs:
+                    fix_paragraph(par, 9.5)
+    for sec in doc.sections:
+        for hf in (sec.header, sec.footer):
+            for par in hf.paragraphs:
+                for r in par.runs:
+                    set_run_font(r, size=9, color=BLACK)
 
 
 def fmt(v, d=3):
@@ -206,7 +359,7 @@ def tabla_metricas_split(doc, etiqueta, prefijo_titulo):
     widths = [3.6, 2.0, 2.8, 2.6, 2.6, 2.6]
     for etapa, titulo in [("val", f"{prefijo_titulo}1. Métricas en validación ({etiqueta})."),
                           ("test", f"{prefijo_titulo}2. Métricas en prueba ({etiqueta}, hold-out).")]:
-        tpar = p(doc, titulo, bold=True, size=9.5, space_after=3)
+        tpar = p(doc, titulo, bold=True, size=10.5, space_after=3)
         tpar.paragraph_format.keep_with_next = True
         rows = []
         for _, r in sub.iterrows():
@@ -226,7 +379,7 @@ def make_qr(path):
     qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=10, border=2)
     qr.add_data(QR_TEXTO)
     qr.make(fit=True)
-    img = qr.make_image(fill_color="#0F2A43", back_color="white")
+    img = qr.make_image(fill_color="#000000", back_color="white")
     img.save(path)
 
 
@@ -236,51 +389,74 @@ def construir_documento(out_path: Path) -> None:
     # Tamaño A4 (estándar de impresión en Perú)
     sec.page_width = Cm(21.0)
     sec.page_height = Cm(29.7)
-    sec.top_margin = Cm(1.8)
-    sec.bottom_margin = Cm(1.8)
+    sec.top_margin = Cm(2.0)
+    sec.bottom_margin = Cm(2.0)
     sec.left_margin = Cm(2.3)
     sec.right_margin = Cm(2.3)
     styles = doc.styles
-    styles["Normal"].font.name = "Calibri"
-    styles["Normal"].font.size = Pt(10.5)
+
+    def style_font(st, size, bold=None, italic=None):
+        st.font.name = FONT_NAME
+        st.font.size = Pt(size)
+        st.font.color.rgb = BLACK
+        if bold is not None:
+            st.font.bold = bold
+        if italic is not None:
+            st.font.italic = italic
+        rPr = st.element.get_or_add_rPr()
+        rFonts = rPr.find(qn("w:rFonts"))
+        if rFonts is None:
+            rFonts = OxmlElement("w:rFonts")
+            rPr.insert(0, rFonts)
+        for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+            rFonts.set(qn(attr), FONT_NAME)
+
+    style_font(styles["Normal"], 11)
     styles["Normal"].paragraph_format.space_after = Pt(6)
+    styles["Normal"].paragraph_format.line_spacing = 1.15
+    for sname, sz in [("Heading 1", 12), ("Heading 2", 12), ("Heading 3", 12),
+                      ("List Bullet", 11), ("List Bullet 2", 11), ("Footer", 9), ("Header", 9)]:
+        if sname in styles:
+            style_font(styles[sname], sz, bold=(True if sname.startswith("Heading") else None))
+
+    # Metadatos del documento
+    doc.core_properties.title = "Proyecto Integrador: Pipeline End-to-End de Ciencia de Datos y Modelado de Regresión"
+    doc.core_properties.author = "Raúl Bernabé Yana Machaca"
 
     # ============================ PORTADA (página 1) ============================
-    p(doc, "UNIVERSIDAD NACIONAL DEL ALTIPLANO", bold=True, size=13, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
-    p(doc, "Escuela Profesional de Ingeniería Artificial y Ciencia de Datos", size=11, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
-    p(doc, "Curso: Introducción a la Ciencia de Datos / Proyecto Integrador", size=10.5, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
+    p(doc, "UNIVERSIDAD NACIONAL DEL ALTIPLANO", bold=True, size=12, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=4)
+    p(doc, "Escuela Profesional de Ingeniería Artificial y Ciencia de Datos", size=11, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=4)
+    p(doc, "Curso: Introducción a la Ciencia de Datos / Proyecto Integrador", italic=True, size=11, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=22)
     p(doc, "PROYECTO INTEGRADOR: Pipeline End-to-End de Ciencia\nde Datos y Modelado de Regresión",
-      bold=True, size=15, align=WD_ALIGN_PARAGRAPH.CENTER, color=(0x1F, 0x3B, 0x63), space_after=4)
+      bold=True, size=14, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
     p(doc, "Predicción de neumonías en menores de 5 años por Infecciones Respiratorias Agudas (IRA) "
            "en el Perú a partir de datos abiertos de vigilancia epidemiológica del MINSA/CDC (2000–2025)",
-      italic=True, size=10.5, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
+      italic=True, size=11, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=24)
 
-    filas_portada = [
-        ["Estudiante", "Raúl Bernabé Yana Machaca"],
-        ["Código de Matrícula", "266146"],
-        ["ORCID", "https://orcid.org/0009-0002-7792-3981"],
-        ["Correo", "raulyana@est.unap.edu.pe"],
-        ["Video de sustentación (≤10 min)", VIDEO_PUBLICO],
-        ["Duración del video", "00:04:41 (límite máximo reglamentario: 10 minutos)"],
-        ["Repositorio de código (GitHub)", REPO_URL],
-        ["Fecha", "Diciembre de 2026"],
-    ]
-    add_table(
-        doc, ["Campo", "Dato"], filas_portada, widths=[5.4, 10.8], fontsize=9.5,
-        link_cells={(2, 1): "https://orcid.org/0009-0002-7792-3981", (4, 1): VIDEO_PUBLICO, (6, 1): REPO_URL},
+    bloque_datos_portada(
+        doc,
+        [
+            ("Estudiante", "Raúl Bernabé Yana Machaca"),
+            ("Código de matrícula", "266146"),
+            ("ORCID", "https://orcid.org/0009-0002-7792-3981"),
+            ("Correo", "raulyana@est.unap.edu.pe"),
+            ("Video de sustentación (≤10 min)", VIDEO_PUBLICO),
+            ("Duración del video", "00:04:41 (límite máximo reglamentario: 10 minutos)"),
+            ("Repositorio de código (GitHub)", REPO_URL),
+            ("Fecha", "Diciembre de 2026"),
+        ],
+        link_cells={2: "https://orcid.org/0009-0002-7792-3981", 4: VIDEO_PUBLICO, 6: REPO_URL},
     )
 
-    p(doc, "", size=4, space_after=2)
+    sp = doc.add_paragraph()
+    sp.paragraph_format.space_before = Pt(20)
+    sp.paragraph_format.space_after = Pt(2)
     make_qr(FIG / "qr_sustentacion.png")
     doc.add_picture(str(FIG / "qr_sustentacion.png"), width=Cm(3.8))
     doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
-    doc.paragraphs[-1].paragraph_format.space_after = Pt(2)
-    p(doc, "Código QR del video de sustentación (enlace público de Google Drive).",
-      size=8.5, italic=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
-
-    nota(doc, "Nota sobre los datos: este trabajo utiliza datos REALES y abiertos del MINSA/CDC (Plataforma Nacional "
-              "de Datos Abiertos del Perú). No se emplean registros clínicos privados ni información identificable "
-              "de pacientes. El análisis es de carácter académico y completamente reproducible.")
+    doc.paragraphs[-1].paragraph_format.space_after = Pt(4)
+    p(doc, "Código QR del video de sustentación.",
+      size=10, italic=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
 
     doc.add_page_break()
 
@@ -601,8 +777,10 @@ def construir_documento(out_path: Path) -> None:
         par.paragraph_format.first_line_indent = Cm(-0.6)
         par.paragraph_format.left_indent = Cm(0.6)
         par.paragraph_format.space_after = Pt(4)
+        par.paragraph_format.line_spacing = 1.15
+        par.alignment = WD_ALIGN_PARAGRAPH.LEFT
         for run in par.runs:
-            run.font.size = Pt(9.5)
+            set_run_font(run, size=10.5)
 
     # ============================ Anexos ============================
     h(doc, "Anexos", 1)
@@ -635,7 +813,7 @@ def construir_documento(out_path: Path) -> None:
 
     h(doc, "Anexo C. Hiperparámetros seleccionados (mejor configuración por modelo en train)", 2)
     for exp_name in ["neumonias_men5", "hospitalizados_men5"]:
-        p(doc, f"Experimento: {exp_name}", bold=True, size=9.5, space_after=3)
+        p(doc, f"Experimento: {exp_name}", bold=True, size=10.5, space_after=3)
         rows = []
         for model, params in EXP[exp_name]["ajustes"].items():
             rows.append([model, json.dumps(params, ensure_ascii=False) if params else "— (sin búsqueda; modelo lineal sin hiperparámetros ajustados)"])
@@ -649,22 +827,24 @@ def construir_documento(out_path: Path) -> None:
 
     h(doc, "Anexo E. Evidencia de ejecución, reproducibilidad e integridad de datos", 2)
     p(doc, f"Semilla: {resumen['semilla']}. Muestras modeladas: {resumen['n_muestras']:,}. Fuente: {resumen['fuente']}")
-    p(doc, f"Archivo de entrada directa de pipeline.py: {resumen['archivo_fuente']}. Agregado completo del que proviene: {resumen['archivo_agregado']}. CSV crudo oficial (no versionado por exceder 100 MB): {resumen['csv_crudo_no_versionado']}.", size=9.5)
-    p(doc, f"URL oficial de descarga del crudo: {resumen.get('url_crudo')}. SHA-256 verificado del CSV crudo oficial (141,633,838 bytes): {resumen.get('sha256_crudo')}.", size=9)
+    p(doc, f"Archivo de entrada directa de pipeline.py: {resumen['archivo_fuente']}. Agregado completo del que proviene: {resumen['archivo_agregado']}. CSV crudo oficial (no versionado por exceder 100 MB): {resumen['csv_crudo_no_versionado']}.", size=10)
+    p(doc, f"URL oficial de descarga del crudo: {resumen.get('url_crudo')}. SHA-256 verificado del CSV crudo oficial (141,633,838 bytes): {resumen.get('sha256_crudo')}.", size=10)
     if trazabilidad:
-        p(doc, f"SHA-256 de datos/dataset_ira_minsa_real.csv (33,937 filas): {trazabilidad.get('sha256_dataset_ira_minsa_real_csv')}", size=9)
-        p(doc, f"SHA-256 de datos/dataset_ira_minsa_modelado.csv (6,000 filas): {trazabilidad.get('sha256_dataset_ira_minsa_modelado_csv')}", size=9)
-    p(doc, "Los artefactos generados por pipeline.py (modelos .joblib, metricas_consolidadas.csv con métricas de validación y prueba, predicciones, importancia, error por segmento, figuras .png y resumen.json) se encuentran publicados en las carpetas resultados/ y figuras/ del repositorio.", size=9.5)
+        p(doc, f"SHA-256 de datos/dataset_ira_minsa_real.csv (33,937 filas): {trazabilidad.get('sha256_dataset_ira_minsa_real_csv')}", size=10)
+        p(doc, f"SHA-256 de datos/dataset_ira_minsa_modelado.csv (6,000 filas): {trazabilidad.get('sha256_dataset_ira_minsa_modelado_csv')}", size=10)
+    p(doc, "Los artefactos generados por pipeline.py (modelos .joblib, metricas_consolidadas.csv con métricas de validación y prueba, predicciones, importancia, error por segmento, figuras .png y resumen.json) se encuentran publicados en las carpetas resultados/ y figuras/ del repositorio.", size=10.5)
 
     # Footer con numeración de páginas
     footer = sec.footer
     fp = footer.paragraphs[0]
     fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = fp.add_run("Proyecto Integrador – ICD UNA Puno | Raúl Yana Machaca | Página ")
-    run.font.size = Pt(8)
+    set_run_font(run, size=9)
     fld = OxmlElement("w:fldSimple")
     fld.set(qn("w:instr"), "PAGE")
     fp._p.append(fld)
+
+    normalizar_fuentes(doc)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
