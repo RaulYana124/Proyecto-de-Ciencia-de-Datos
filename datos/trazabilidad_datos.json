@@ -1,0 +1,18 @@
+{
+  "semilla": 20261221,
+  "url_crudo": "https://www.datosabiertos.gob.pe/sites/default/files/datos_abiertos_vigilancia_iras_2000_2025.csv",
+  "pagina_fuente": "https://www.datosabiertos.gob.pe/dataset/vigilancia-epidemiologica-de-infecciones-respiratorias-agudas-ira",
+  "sha256_crudo_oficial": "8745ca115585fb23eaf8157eb2dc41474b25b8d4c9ac7ebf02a98a3b3cb5bb34",
+  "filas_crudas_leidas": 2340865,
+  "filas_agregadas": 33937,
+  "filas_modelado": 6000,
+  "departamentos": 25,
+  "anos": [
+    2000,
+    2025
+  ],
+  "nulos_agregado": 0,
+  "nulos_modelado": 0,
+  "sha256_dataset_ira_minsa_real_csv": "ea2a8ed95aef0f4aaa06bccc2ec088a39ada5709f72a902dc0cd0e61d9c81acb",
+  "sha256_dataset_ira_minsa_modelado_csv": "9d0e998b0bf1b96866428250e2fef6f1342375e9dc61d105e9d2f8603f84822a"
+}

@@ -1,48 +1,60 @@
 # -*- coding: utf-8 -*-
-"""Genera el informe tecnico fisico (DOCX) siguiendo literalmente PY3_ICD."""
+"""Genera el informe técnico final (DOCX) del Proyecto Integrador ICD - UNA Puno.
+
+Datos REALES del MINSA/CDC (Datos Abiertos, vigilancia epidemiológica IRA 2000-2025).
+Lee métricas, figuras y configuraciones producidas por codigo/pipeline.py y el enlace
+público del video desde video/enlace.txt. Genera un documento tamaño A4 listo para
+impresión y anillado (portada de una página con ORCID, enlace de video, repositorio y QR).
+"""
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.shared import Cm, Pt, RGBColor
-from PIL import Image, ImageDraw
+import qrcode
 
 BASE = Path(__file__).resolve().parents[1]
 RES = BASE / "resultados"
 FIG = BASE / "figuras"
-OUT = BASE / "informe" / "Informe_Tecnico_Proyecto_Integrador.docx"
-OUT.parent.mkdir(parents=True, exist_ok=True)
+OUT_DEFAULT = BASE / "informe" / "Informe_Tecnico_Proyecto_Integrador_ENTREGA_FINAL.docx"
+
+REPO_URL = "https://github.com/RaulYana124/Proyecto-de-Ciencia-de-Datos"
+VIDEO_LOCAL = "video/Grabacion.mp4"
+VIDEO_DURACION = "00:04:41"
+
+
+def resolver_enlace_video() -> tuple[str | None, str]:
+    enlace_path = BASE / "video" / "enlace.txt"
+    if enlace_path.exists():
+        enlace = enlace_path.read_text(encoding="utf-8").strip()
+        if enlace.startswith(("http://", "https://")):
+            return enlace, enlace
+    raise RuntimeError(
+        "No se encontró una URL válida en video/enlace.txt. "
+        "Pega la URL pública del video (una sola línea https://...) en video/enlace.txt."
+    )
+
+
+VIDEO_PUBLICO, QR_TEXTO = resolver_enlace_video()
 
 resumen = json.loads((RES / "resumen.json").read_text(encoding="utf-8"))
 met = pd.read_csv(RES / "metricas_consolidadas.csv")
-imp = {
-    "conocimiento": pd.read_csv(RES / "importancia_conocimiento.csv"),
-    "actitud": pd.read_csv(RES / "importancia_actitud.csv"),
-}
-seg = {
-    "conocimiento": pd.read_csv(RES / "error_por_segmento_conocimiento.csv"),
-    "actitud": pd.read_csv(RES / "error_por_segmento_actitud.csv"),
-}
+df_model = pd.read_csv(BASE / "datos" / "dataset_ira_minsa_modelado.csv")
+traz_path = BASE / "datos" / "trazabilidad_datos.json"
+trazabilidad = json.loads(traz_path.read_text(encoding="utf-8")) if traz_path.exists() else {}
 EXP = resumen["experimentos"]
-REPO_URL = "https://github.com/TU-USUARIO/proyecto-integrador-icd"  # REEMPLAZAR por el repo real del estudiante
-VIDEO_LOCAL = "video/Grabacion.mp4"
-VIDEO_DURACION = "00:04:41"
-VIDEO_ESTADO = "ENLACE PÚBLICO PENDIENTE (archivo local: " + VIDEO_LOCAL + ")"
-QR_TEXTO = ("PENDIENTE: subir Grabacion.mp4 a YouTube (No Listado) o Google Drive "
-            "y pegar aqui el enlace publico con acceso para cualquier persona.")
+CAL = resumen.get("calidad_datos", {})
 
-
-# ---------------------------------------------------------------- helpers
 
 def set_cell_shading(cell, color):
     tcPr = cell._tc.get_or_add_tcPr()
@@ -51,26 +63,72 @@ def set_cell_shading(cell, color):
     tcPr.append(shd)
 
 
-def add_table(doc, headers, rows, widths=None, fontsize=8.5, shade="DDEBF7"):
+def add_hyperlink(paragraph, url, text=None, size=9):
+    part = paragraph.part
+    r_id = part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True)
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), r_id)
+    new_run = OxmlElement("w:r")
+    rPr = OxmlElement("w:rPr")
+    color = OxmlElement("w:color")
+    color.set(qn("w:val"), "1155CC")
+    rPr.append(color)
+    u = OxmlElement("w:u")
+    u.set(qn("w:val"), "single")
+    rPr.append(u)
+    sz = OxmlElement("w:sz")
+    sz.set(qn("w:val"), str(int(size * 2)))
+    rPr.append(sz)
+    new_run.append(rPr)
+    t = OxmlElement("w:t")
+    t.text = text or url
+    new_run.append(t)
+    hyperlink.append(new_run)
+    paragraph._p.append(hyperlink)
+    return hyperlink
+
+
+def add_table(doc, headers, rows, widths=None, fontsize=8.5, shade="DDEBF7", highlight_rows=None, link_cells=None):
+    """Crea tabla; link_cells es un dict {(fila_datos, col): url} para celdas con hipervínculo."""
+    highlight_rows = set(highlight_rows or [])
+    link_cells = link_cells or {}
     t = doc.add_table(rows=1, cols=len(headers))
     t.style = "Table Grid"
     t.alignment = WD_TABLE_ALIGNMENT.CENTER
     hdr = t.rows[0].cells
-    for i, h in enumerate(headers):
-        hdr[i].text = str(h)
+    for i, htxt in enumerate(headers):
+        hdr[i].text = str(htxt)
         set_cell_shading(hdr[i], shade)
-        for p in hdr[i].paragraphs:
-            for r in p.runs:
+        for par in hdr[i].paragraphs:
+            for r in par.runs:
                 r.bold = True
                 r.font.size = Pt(fontsize)
-    for row in rows:
+    for ridx, row in enumerate(rows):
         cells = t.add_row().cells
         for i, v in enumerate(row):
-            cells[i].text = "" if v is None else str(v)
-            for p in cells[i].paragraphs:
-                for r in p.runs:
+            cell = cells[i]
+            cell.text = "" if v is None else str(v)
+            par = cell.paragraphs[0]
+            if (ridx, i) in link_cells:
+                par.clear()
+                add_hyperlink(par, link_cells[(ridx, i)], str(v), size=fontsize)
+            else:
+                for r in par.runs:
                     r.font.size = Pt(fontsize)
+                    if ridx in highlight_rows:
+                        r.bold = True
+            if ridx in highlight_rows:
+                set_cell_shading(cell, "F2F7FC")
+    # Encabezado repetido en cada página y filas que no se parten entre páginas
+    for ridx, row in enumerate(t.rows):
+        trPr = row._tr.get_or_add_trPr()
+        cant_split = OxmlElement("w:cantSplit")
+        trPr.append(cant_split)
+        if ridx == 0:
+            tbl_header = OxmlElement("w:tblHeader")
+            trPr.append(tbl_header)
     if widths:
+        t.autofit = False
         for row in t.rows:
             for i, w in enumerate(widths):
                 row.cells[i].width = Cm(w)
@@ -78,13 +136,13 @@ def add_table(doc, headers, rows, widths=None, fontsize=8.5, shade="DDEBF7"):
 
 
 def h(doc, text, level=1):
-    p = doc.add_heading(text, level=level)
-    for r in p.runs:
+    par = doc.add_heading(text, level=level)
+    for r in par.runs:
         r.font.color.rgb = RGBColor(0x1F, 0x3B, 0x63)
-    return p
+    return par
 
 
-def p(doc, text, bold=False, italic=False, size=10.5, align=None, color=None):
+def p(doc, text, bold=False, italic=False, size=10.5, align=None, color=None, space_after=6):
     par = doc.add_paragraph()
     run = par.add_run(text)
     run.bold = bold
@@ -94,15 +152,16 @@ def p(doc, text, bold=False, italic=False, size=10.5, align=None, color=None):
         run.font.color.rgb = RGBColor(*color)
     if align is not None:
         par.alignment = align
-    par.paragraph_format.space_after = Pt(6)
+    par.paragraph_format.space_after = Pt(space_after)
     return par
 
 
-def bullet(doc, text, level=0):
+def bullet(doc, text, level=0, size=10):
     style = "List Bullet" if level == 0 else "List Bullet 2"
     par = doc.add_paragraph(text, style=style)
     for r in par.runs:
-        r.font.size = Pt(10)
+        r.font.size = Pt(size)
+    par.paragraph_format.space_after = Pt(3)
     return par
 
 
@@ -110,479 +169,519 @@ def nota(doc, text):
     tbl = doc.add_table(rows=1, cols=1)
     tbl.style = "Table Grid"
     c = tbl.cell(0, 0)
-    set_cell_shading(c, "FDE9E7")
+    set_cell_shading(c, "EBF5FB")
     c.text = text
     for par in c.paragraphs:
         for r in par.runs:
-            r.font.size = Pt(9.5)
-            r.bold = True
-            r.font.color.rgb = RGBColor(0xC0, 0x39, 0x2B)
-    doc.add_paragraph()
+            r.font.size = Pt(9)
+            r.italic = True
+            r.font.color.rgb = RGBColor(0x1F, 0x4E, 0x79)
+    doc.add_paragraph().paragraph_format.space_after = Pt(0)
     return tbl
 
 
-def fig(doc, filename, caption, width=15.5):
+def fig(doc, filename, caption, width=15.0):
     path = FIG / filename
     if not path.exists():
-        return
+        raise FileNotFoundError(f"Falta figura requerida por el informe: {path}")
     doc.add_picture(str(path), width=Cm(width))
     doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
     cp = p(doc, caption, italic=True, size=8.5, align=WD_ALIGN_PARAGRAPH.CENTER)
-    cp.paragraph_format.space_after = Pt(10)
+    cp.paragraph_format.space_after = Pt(8)
 
 
 def fmt(v, d=3):
     return f"{float(v):.{d}f}"
 
 
-def tabla_metricas(doc, etiqueta):
-    sub = met[met["experimento"] == etiqueta]
-    rows = []
-    for _, r in sub.iterrows():
-        rows.append([
-            r["modelo"],
-            fmt(r["val_R2"]), fmt(r["val_RMSE"]), fmt(r["val_MAE"]),
-            fmt(r["test_R2"]), fmt(r["test_MSE"]), fmt(r["test_RMSE"]),
-            fmt(r["test_MAE"]), fmt(r["test_MAPE"], 2),
-        ])
-    add_table(doc, ["Modelo", "R² val", "RMSE val", "MAE val", "R² test",
-                    "MSE test", "RMSE test", "MAE test", "MAPE test (%)"],
-              rows, widths=[2.5, 1.5, 1.6, 1.5, 1.5, 1.6, 1.6, 1.5, 1.9], fontsize=7.5)
+def sci(v):
+    return f"{float(v):.2e}"
 
 
-def make_flow_diagram(path):
-    fig, ax = plt.subplots(figsize=(10, 5.4))
-    ax.set_xlim(0, 10); ax.set_ylim(0, 10); ax.axis("off")
-    pasos = [
-        (5, 9.2, "1. INGESTA Y VALIDACIÓN\nCSV secundario + CSV sintético\n esquema · tipos · duplicados"),
-        (5, 7.2, "2. EDA\n descriptivos · distribución · faltantes\n outliers · correlaciones"),
-        (5, 5.2, "3. PREPROCESAMIENTO (ColumnTransformer)\n escalamiento numérico · one-hot categórico\n feature engineering encapsulado"),
-        (2.5, 3.0, "4. MODELADO\nRLM · KNNR · DTR · RFR · ANNR\nRidge · GradientBoosting\nCV k-fold + GridSearchCV"),
-        (7.5, 3.0, "5. EVALUACIÓN Y DIAGNÓSTICO\nR² · MSE · RMSE · MAE · MAPE\n residuos · segmentos · importancia"),
-        (5, 0.9, "ARTEFACTOS: modelo.joblib · métricas.csv · figuras PNG · informe DOCX"),
-    ]
-    for x, y, txt in pasos:
-        ax.text(x, y, txt, ha="center", va="center", fontsize=8.5,
-                bbox=dict(boxstyle="round,pad=0.5", facecolor="#DDEBF7", edgecolor="#1F3B63"))
-    for (x1, y1, _), (x2, y2, _) in zip(pasos[:-1], pasos[1:]):
-        ax.annotate("", xy=(x2, y2 + 0.75), xytext=(x1, y1 - 0.75),
-                    arrowprops=dict(arrowstyle="->", color="#1F3B63", lw=1.5))
-    ax.text(5, 9.85, "Figura: arquitectura del framework reproducible (PY3_ICD, sec. 3)",
-            ha="center", fontsize=9, weight="bold")
-    fig.savefig(path, dpi=160, bbox_inches="tight")
-    plt.close(fig)
+def tabla_metricas_split(doc, etiqueta, prefijo_titulo):
+    sub = met[met["experimento"] == etiqueta].reset_index(drop=True)
+    best_name = EXP[etiqueta]["mejor_modelo"]
+    hl = [i for i, m in enumerate(sub["modelo"]) if m == best_name]
+    headers = ["Modelo", "R²", "MSE", "RMSE", "MAE", "MAPE (%)"]
+    widths = [3.6, 2.0, 2.8, 2.6, 2.6, 2.6]
+    for etapa, titulo in [("val", f"{prefijo_titulo}1. Métricas en validación ({etiqueta})."),
+                          ("test", f"{prefijo_titulo}2. Métricas en prueba ({etiqueta}, hold-out).")]:
+        tpar = p(doc, titulo, bold=True, size=9.5, space_after=3)
+        tpar.paragraph_format.keep_with_next = True
+        rows = []
+        for _, r in sub.iterrows():
+            rows.append([
+                r["modelo"],
+                fmt(r[f"{etapa}_R2"], 3),
+                fmt(r[f"{etapa}_MSE"], 2),
+                fmt(r[f"{etapa}_RMSE"], 2),
+                fmt(r[f"{etapa}_MAE"], 2),
+                fmt(r[f"{etapa}_MAPE"], 2),
+            ])
+        add_table(doc, headers, rows, widths=widths, fontsize=8.5, highlight_rows=hl)
+        doc.add_paragraph().paragraph_format.space_after = Pt(2)
 
 
-def make_qr_placeholder(path):
-    """QR real con texto de estado: se regenera al obtener el enlace publico."""
-    import qrcode
-    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=9, border=2)
+def make_qr(path):
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=10, border=2)
     qr.add_data(QR_TEXTO)
     qr.make(fit=True)
     img = qr.make_image(fill_color="#0F2A43", back_color="white")
     img.save(path)
 
 
-# ---------------------------------------------------------------- documento
+def construir_documento(out_path: Path) -> None:
+    doc = Document()
+    sec = doc.sections[0]
+    # Tamaño A4 (estándar de impresión en Perú)
+    sec.page_width = Cm(21.0)
+    sec.page_height = Cm(29.7)
+    sec.top_margin = Cm(1.8)
+    sec.bottom_margin = Cm(1.8)
+    sec.left_margin = Cm(2.3)
+    sec.right_margin = Cm(2.3)
+    styles = doc.styles
+    styles["Normal"].font.name = "Calibri"
+    styles["Normal"].font.size = Pt(10.5)
+    styles["Normal"].paragraph_format.space_after = Pt(6)
 
-doc = Document()
-sec = doc.sections[0]
-sec.top_margin = Cm(2.2); sec.bottom_margin = Cm(2.0)
-sec.left_margin = Cm(2.3); sec.right_margin = Cm(2.3)
-styles = doc.styles
-styles["Normal"].font.name = "Calibri"
-styles["Normal"].font.size = Pt(10.5)
-styles["Normal"].paragraph_format.space_after = Pt(6)
+    # ============================ PORTADA (página 1) ============================
+    p(doc, "UNIVERSIDAD NACIONAL DEL ALTIPLANO", bold=True, size=13, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
+    p(doc, "Escuela Profesional de Ingeniería Artificial y Ciencia de Datos", size=11, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
+    p(doc, "Curso: Introducción a la Ciencia de Datos / Proyecto Integrador", size=10.5, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
+    p(doc, "PROYECTO INTEGRADOR: Pipeline End-to-End de Ciencia\nde Datos y Modelado de Regresión",
+      bold=True, size=15, align=WD_ALIGN_PARAGRAPH.CENTER, color=(0x1F, 0x3B, 0x63), space_after=4)
+    p(doc, "Predicción de neumonías en menores de 5 años por Infecciones Respiratorias Agudas (IRA) "
+           "en el Perú a partir de datos abiertos de vigilancia epidemiológica del MINSA/CDC (2000–2025)",
+      italic=True, size=10.5, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
 
-# --- Portada ---------------------------------------------------------------
-p(doc, "UNIVERSIDAD NACIONAL DEL ALTIPLANO", bold=True, size=13, align=WD_ALIGN_PARAGRAPH.CENTER)
-p(doc, "Escuela Profesional de Ingeniería Artificial y Ciencia de Datos", size=11, align=WD_ALIGN_PARAGRAPH.CENTER)
-p(doc, "Curso: Introducción a la Ciencia de Datos / Proyecto Integrador", size=10.5, align=WD_ALIGN_PARAGRAPH.CENTER)
-doc.add_paragraph()
-p(doc, "PROYECTO INTEGRADOR: Pipeline End-to-End de Ciencia\n de Datos y Modelado de Regresión",
-  bold=True, size=16, align=WD_ALIGN_PARAGRAPH.CENTER, color=(0x1F, 0x3B, 0x63))
-p(doc, "Aplicación al análisis del conocimiento y actitud materna frente a infecciones respiratorias agudas en menores de 5 años",
-  italic=True, size=11, align=WD_ALIGN_PARAGRAPH.CENTER)
-doc.add_paragraph()
+    filas_portada = [
+        ["Estudiante", "Raúl Bernabé Yana Machaca"],
+        ["Código de Matrícula", "266146"],
+        ["ORCID", "https://orcid.org/0009-0002-7792-3981"],
+        ["Correo", "raulyana@est.unap.edu.pe"],
+        ["Video de sustentación (≤10 min)", VIDEO_PUBLICO],
+        ["Duración del video", "00:04:41 (límite máximo reglamentario: 10 minutos)"],
+        ["Repositorio de código (GitHub)", REPO_URL],
+        ["Fecha", "Diciembre de 2026"],
+    ]
+    add_table(
+        doc, ["Campo", "Dato"], filas_portada, widths=[5.4, 10.8], fontsize=9.5,
+        link_cells={(2, 1): "https://orcid.org/0009-0002-7792-3981", (4, 1): VIDEO_PUBLICO, (6, 1): REPO_URL},
+    )
 
-add_table(doc, ["Campo", "Dato"], [
-    ["Estudiante", "Raúl Bernabé Yana Machaca"],
-    ["Código de Matrícula", "266146"],
-    ["ORCID", "https://orcid.org/0009-0002-7792-3981"],
-    ["Correo", "raulyana@est.unap.edu.pe"],
-    ["Video de Sustentación (≤10 min)",
-     VIDEO_LOCAL + " · duración " + VIDEO_DURACION + " · " + VIDEO_ESTADO],
-    ["Repositorio de código (si el curso lo solicita)",
-     REPO_URL + "  (REEMPLAZAR por tu URL real)"],
-    ["Fecha de entrega", "Lunes 21 de diciembre de 2026, 11:00 hrs (estricto)"],
-], widths=[5.0, 11.5], fontsize=9.5)
+    p(doc, "", size=4, space_after=2)
+    make_qr(FIG / "qr_sustentacion.png")
+    doc.add_picture(str(FIG / "qr_sustentacion.png"), width=Cm(3.8))
+    doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    doc.paragraphs[-1].paragraph_format.space_after = Pt(2)
+    p(doc, "Código QR del video de sustentación (enlace público de Google Drive).",
+      size=8.5, italic=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
 
-doc.add_paragraph()
-make_qr_placeholder(FIG / "qr_sustentacion.png")
-doc.add_picture(str(FIG / "qr_sustentacion.png"), width=Cm(3.6))
-doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
-p(doc, "Código QR provisional: codifica el estado del enlace. Regenerar con la URL pública definitiva.",
-  size=8, italic=True, align=WD_ALIGN_PARAGRAPH.CENTER)
+    nota(doc, "Nota sobre los datos: este trabajo utiliza datos REALES y abiertos del MINSA/CDC (Plataforma Nacional "
+              "de Datos Abiertos del Perú). No se emplean registros clínicos privados ni información identificable "
+              "de pacientes. El análisis es de carácter académico y completamente reproducible.")
 
-nota(doc, "NOTA DE INTEGRIDAD ACADÉMICA: no se dispone de base de datos primaria ni de acceso a los "
-          "registros del hospital. Los datos modelados son SINTÉTICOS con semilla fija; las cifras "
-          "epidemiológicas y de antecedentes son FUENTE SECUNDARIA debidamente citada. Ningún resultado "
-          "numérico de este informe se presenta como evidencia empírica recolectada por el estudiante.")
+    doc.add_page_break()
 
-doc.add_page_break()
+    # ============================ 1. Datos Generales ============================
+    h(doc, "1. Datos Generales", 1)
+    bullet(doc, "Tema: diseño e implementación de un pipeline/framework reproducible de Ciencia de Datos (desde ingesta y EDA hasta preprocesamiento, entrenamiento, validación, diagnóstico y reporte) aplicado a la predicción de neumonías en menores de 5 años asociadas a Infecciones Respiratorias Agudas (IRA) en el Perú.")
+    bullet(doc, "Tipo de Actividad: Proyecto Integrador Computacional e Informe Técnico Físico.")
+    bullet(doc, "Fuente de datos: Plataforma Nacional de Datos Abiertos (datosabiertos.gob.pe) – MINSA/CDC. Dataset: “Vigilancia epidemiológica de Infecciones Respiratorias Agudas (IRA)”. Cobertura: 2000–2025, nivel semanal epidemiológico por departamento/provincia/distrito (2,340,865 registros crudos).")
+    bullet(doc, "Repositorio público de código: " + REPO_URL + ".")
+    bullet(doc, "Herramientas: Python 3.14, pandas, NumPy, scikit-learn, SciPy, matplotlib, joblib, PyYAML, python-docx y qrcode (versiones exactas en requirements.txt).")
 
-# --- 1 ---------------------------------------------------------------------
-h(doc, "1. Datos Generales", 1)
-bullet(doc, "Tema: diseño e implementación de un pipeline/framework reproducible de Ciencia de Datos "
-            "(desde EDA y preprocesamiento hasta entrenamiento, validación y diagnóstico de modelos de "
-            "regresión), aplicado al análisis del conocimiento y la actitud materna frente a infecciones "
-            "respiratorias agudas (IRAs) en niños menores de 5 años.")
-bullet(doc, "Tipo de Actividad: Proyecto Integrador Computacional e Informe Técnico Físico.")
-bullet(doc, "Fecha y Hora Límite de Entrega: lunes 21 de diciembre de 2026, hasta las 11:00 hrs (estricto).")
-bullet(doc, "Antecedente documental: Neyra García (2024), «Conocimiento sobre infecciones respiratorias "
-            "agudas y actitud de las madres en niños menores de 5 años que asisten a los consultorios "
-            "externos de pediatría del hospital nacional, Lima 2024» (fuente secundaria).")
+    # ============================ 2. Objetivo ============================
+    h(doc, "2. Objetivo del Proyecto", 1)
+    p(doc, "Formular, implementar y sustentar un pipeline modular de Ciencia de Datos aplicado a un problema real de predicción continua: el número semanal de casos de neumonía en menores de 5 años (y, complementariamente, el número de hospitalizados por neumonía en menores de 5 años) por departamento del Perú, utilizando registros históricos de vigilancia epidemiológica del MINSA/CDC (2000–2025).")
+    p(doc, "El proyecto integra: trazabilidad de datos, análisis exploratorio (EDA), ingeniería de características, preprocesamiento encapsulado, entrenamiento y comparación de modelos de regresión (RLM, KNNR, DTR, RFR, ANNR y modelos complementarios), evaluación mediante R², MSE, RMSE, MAE y MAPE, diagnóstico de residuos, análisis de importancia de variables y entrega de un informe técnico físico reproducible.")
 
-# --- 2 ---------------------------------------------------------------------
-h(doc, "2. Objetivo del Proyecto", 1)
-p(doc, "Formular, implementar y sustentar un pipeline modular de Ciencia de Datos aplicado a un problema "
-       "de predicción continua —el puntaje de conocimiento (0–8) y, complementariamente, el puntaje de "
-       "actitud (0–9) derivados del instrumento de la tesis de referencia—, integrando trazabilidad de "
-       "datos, análisis exploratorio (EDA), ingeniería de características, entrenamiento y comparación "
-       "de modelos de regresión (RLM, KNNR, DTR, RFR, ANNR y complementarios), evaluación mediante R², "
-       "MSE, RMSE, MAE y MAPE, y presentación de un informe técnico físico reproducible.")
-p(doc, "Adaptación obligatoria: al no existir base de datos primaria, la componente empírica se sustituye "
-       "por (i) un análisis descriptivo de datos secundarios verificables (MINSA) y (ii) un dataset "
-       "sintético academicamente rotulado, generado con semilla fija y calibrado con proporciones "
-       "publicadas en los antecedentes. Esto preserva la arquitectura exigida sin atribuirse datos ajenos.",
-  italic=True)
+    h(doc, "2.1. Objetivos específicos", 2)
+    bullet(doc, "Construir un dataset de modelado a partir de datos abiertos reales, con agregación por año, semana epidemiológica y departamento, y validación de esquema y calidad.")
+    bullet(doc, "Realizar EDA para identificar patrones temporales, estacionales y geográficos de las IRAs/neumonías en menores de 5 años.")
+    bullet(doc, "Entrenar y comparar siete modelos de regresión bajo un protocolo común de partición y validación cruzada.")
+    bullet(doc, "Seleccionar el mejor modelo por su desempeño en validación (sin usar prueba para elegir) y analizar sus métricas en prueba, sus residuos y la importancia de variables.")
+    bullet(doc, "Documentar el proceso con trazabilidad, reproducibilidad (semilla fija y hashes SHA-256) y consideraciones éticas sobre uso de datos abiertos.")
 
-# --- 3 ---------------------------------------------------------------------
-h(doc, "3. Arquitectura del Pipeline / Framework Reproducible", 1)
-p(doc, "El proyecto se estructuró como un framework desacoplado en clases/funciones y un archivo de "
-       "configuración YAML (config.yaml), de modo que cada etapa es ejecutable y auditable de forma "
-       "independiente (codigo/pipeline.py).")
+    # ============================ 3. Arquitectura ============================
+    h(doc, "3. Arquitectura del Pipeline / Framework Reproducible", 1)
+    p(doc, "El proyecto se estructuró como un framework desacoplado en módulos y un archivo de configuración YAML (config.yaml). Las etapas de preparación (codigo/preparar_datos.py), modelado (codigo/pipeline.py) y reporte (codigo/generar_informe.py) son ejecutables y auditables de forma independiente. La configuración centraliza semilla, rutas, variables, hiperparámetros y lista de modelos, lo que permite reproducir el experimento sin modificar código.")
 
-h(doc, "3.1. Ingesta y Validación de Datos", 2)
-bullet(doc, "Entrada A (real, fuente secundaria): datos/datos_secundarios_minsa.csv, transcritos "
-            "literalmente de Relleno.pdf (CDC-MINSA), con columnas anio, episodios_ira, "
-            "razon_por_10000_hab, corte y fuente.")
-bullet(doc, "Entrada B (simulada): datos/dataset_sintetico.csv, n = 240 registros, semilla 20261221. "
-            "Esquema verificado: tipos, nulo controlado, sin duplicados en id.")
-bullet(doc, "Partición estricta train/validation/test = 70 % / 15 % / 15 %, estratificada por nivel de "
-            "la variable objetivo. El preprocesamiento se ajusta dentro del Pipeline en cada pliegue, "
-            "lo que previene fuga de datos (data leakage).")
+    add_table(doc, ["Componente", "Archivo / artefacto", "Función"], [
+        ["Configuración", "codigo/config.yaml", "Semilla, rutas, URL y SHA-256 oficial, features, targets, split, CV y modelos."],
+        ["Preparación de datos", "codigo/preparar_datos.py", "Descarga del CSV oficial (141.6 MB) si se solicita, agregación semanal por departamento y muestreo estratificado reproducible."],
+        ["Pipeline principal", "codigo/pipeline.py", "Ingesta, control de calidad, EDA, diagrama de flujo, preprocesamiento, entrenamiento, evaluación y exportación."],
+        ["Generación de informe", "codigo/generar_informe.py", "Construye el DOCX final con tablas y figuras generadas por el pipeline y QR del enlace en video/enlace.txt."],
+        ["Datos crudos (no versionado)", "datos/datos_abiertos_vigilancia_iras_2000_2025.csv", "Fuente oficial MINSA/CDC (2,340,865 filas; 141.6 MB). Supera 100 MB/archivo de GitHub; se obtiene con preparar_datos.py --descargar."],
+        ["Agregado incluido en repo", "datos/dataset_ira_minsa_real.csv", "Serie semanal agregada por departamento con variables derivadas (33,937 filas, 15 columnas)."],
+        ["Datos de modelado (en repo)", "datos/dataset_ira_minsa_modelado.csv", "Muestra estratificada por departamento (6,000 filas), entrada directa de pipeline.py."],
+        ["Dependencias", "requirements.txt", "Versiones exactas de librerías verificadas en el entorno de ejecución."],
+        ["Artefactos", "resultados/*.csv, *.joblib, *.json", "Métricas, predicciones, importancia, error por segmento, modelos y resumen."],
+        ["Figuras", "figuras/*.png", "Gráficos EDA, diagrama de flujo, comparativas, residuos, importancia y QR."],
+    ], widths=[3.2, 5.6, 7.4], fontsize=8)
 
-h(doc, "3.2. Análisis Exploratorio de Datos (EDA)", 2)
-bullet(doc, "Estadísticos descriptivos, distribución de la variable objetivo, revisión de valores "
-            "faltantes y atípicos, correlaciones y diagnóstico de multicolinealidad.")
-bullet(doc, "Las cifras agregadas del MINSA se tratan como contexto epidemiológico; las del dataset "
-            "sintético se tratan como ilustración del flujo analítico.")
+    h(doc, "3.1. Ingesta y Validación de Datos", 2)
+    bullet(doc, "Fuente oficial: datos abiertos del MINSA/CDC, “Vigilancia epidemiológica de Infecciones Respiratorias Agudas (IRA)”. Ficha: https://www.datosabiertos.gob.pe/dataset/vigilancia-epidemiologica-de-infecciones-respiratorias-agudas-ira (verificada HTTP 200).")
+    bullet(doc, "Archivo crudo descargado directamente de https://www.datosabiertos.gob.pe/sites/default/files/datos_abiertos_vigilancia_iras_2000_2025.csv (141,633,838 bytes = 141.6 MB; separador “;”, codificación UTF-8 con BOM). SHA-256 verificado: " + str(resumen.get("sha256_crudo")) + ".")
+    bullet(doc, "Esquema original (14 columnas): departamento, provincia, distrito, ano, semana, sub_reg_nt, ubigeo, ira_no_neumonia, neumonias_men5, neumonias_60mas, hospitalizados_men5, hospitalizados_60mas, defunciones_men5, defunciones_60mas.")
+    bullet(doc, "Agregación: suma de conteos por (ano, semana, departamento) y unión territorial limpia a 25 departamentos (nombres en mayúsculas sin espacios extremos), filtrando semanas 1–53 y años 2000–2025; resultado de 33,937 combinaciones únicas semana-departamento.")
+    bullet(doc, "Muestreo de modelado: muestra estratificada proporcional por departamento de 6,000 registros (semilla 20261221), de modo que cada departamento conserva su peso relativo y el costo computacional de validación cruzada se mantiene manejable. La muestra reproduce exactamente el agregado (hashes registrados en datos/trazabilidad_datos.json).")
+    bullet(doc, f"Controles de calidad en pipeline.py: conversión numérica, control de nulos ({CAL.get('filas_con_nulos_eliminadas', 0)} filas eliminadas por nulos en la muestra), rango de semanas 1–53 ({CAL.get('filas_semana_fuera_rango_eliminadas', 0)} fuera de rango) y control de duplicados por clave (ano, semana, departamento): {CAL.get('duplicados_clave_eliminados', 0)} duplicados eliminados.")
+    n_tr = EXP["neumonias_men5"]["n_train"]
+    n_va = EXP["neumonias_men5"]["n_val"]
+    n_te = EXP["neumonias_men5"]["n_test"]
+    bullet(doc, f"Partición: train/validation/test = 70% / 15% / 15% ({n_tr:,} / {n_va:,} / {n_te:,} registros), estratificada por cuartiles del target. El escalado y la codificación se ajustan dentro del Pipeline en cada fold de CV, evitando fuga de información (data leakage).")
 
-h(doc, "3.3. Preprocesamiento y Transformación (Pipeline)", 2)
-bullet(doc, "ColumnTransformer con StandardScaler para variables numéricas y OneHotEncoder "
-            "(handle_unknown='ignore') para categóricas.")
-bullet(doc, "Feature engineering: puntajes por dimensión de conocimiento (prevención, manifestaciones "
-            "clínicas, factores de riesgo y complicaciones) y por dimensión de actitud (cognitiva, "
-            "conductual y afectiva), además del score global.")
-bullet(doc, "Regla anti-fuga: cuando la objetivo es score_conocimiento, sus cuatro dimensiones se "
-            "excluyen de X; cuando la objetivo es score_actitud, se excluyen sus tres dimensiones.")
+    h(doc, "3.2. Análisis Exploratorio de Datos (EDA)", 2)
+    bullet(doc, "Estadísticos descriptivos: media, mediana, desviación estándar, percentiles y mínimos/máximos de la variable objetivo (distribución de conteos con asimetría positiva y outliers/picos epidémicos).")
+    bullet(doc, "Valores faltantes y outliers: verificación de 0 valores nulos; detección de outliers mediante percentiles, histograma, caja por trimestre (valores atípicos visibles fuera de bigotes) y residuos. Los picos no se eliminan porque representan brotes reales.")
+    bullet(doc, "Análisis temporal: evolución anual de neumonías y hospitalizaciones en <5 años; caída marcada en 2020–2021 (pandemia COVID-19, menor contacto social y cambios en búsqueda/reporte de atención) y recuperación desde 2022.")
+    bullet(doc, "Estacionalidad: promedios por mes aproximado (derivado de semana epidemiológica), con mayor carga en mayo–julio dentro del periodo de invierno (mayo–agosto).")
+    bullet(doc, "Análisis geográfico: comparación de promedios departamentales (Top 15) para capturar heterogeneidad territorial.")
+    bullet(doc, "Correlaciones y multicolinealidad: matriz de correlación de Pearson entre variables numéricas para evaluar predictores asociados al objetivo y detectar colinealidad entre predictores.")
 
-h(doc, "3.4. Entrenamiento y Selección de Modelos de Regresión", 2)
-add_table(doc, ["Código", "Modelo", "Rol"], [
-    ["RLM", "Regresión Lineal Múltiple", "Línea base paramétrica"],
-    ["KNNR", "K-Nearest Neighbors Regressor", "No paramétrico local"],
-    ["DTR", "Decision Tree Regressor", "Árbol único"],
-    ["RFR", "Random Forest Regressor", "Ensamble por bagging"],
-    ["ANNR", "Artificial Neural Network Regressor (MLP)", "Red neuronal para regresión"],
-    ["Ridge", "Regresión con regularización L2", "Complementario"],
-    ["GradientBoosting", "Gradient Boosting Regressor", "Complementario (sesgo-varianza)"],
-], widths=[3.0, 7.5, 6.0], fontsize=9)
-bullet(doc, "Validación y ajuste: KFold de 5 pliegues + GridSearchCV con scoring = MSE negativo; "
-            "se reentrena al mejor modelo y se exporta con joblib.")
+    h(doc, "3.3. Preprocesamiento y Transformación (Pipeline)", 2)
+    bullet(doc, "ColumnTransformer: StandardScaler para variables numéricas y OneHotEncoder(handle_unknown='ignore', sparse_output=False) para departamento (categórico), encapsulados en sklearn.pipeline.Pipeline.")
+    bullet(doc, "Variables derivadas (feature engineering): mes_aprox = min(12, floor((semana-1)/4)+1), trimestre = floor((mes_aprox-1)/3)+1 y bandera binaria es_invierno_andino = 1 si mes_aprox ∈ {5,6,7,8}, 0 en caso contrario. No hay valores faltantes, por lo que no se requiere imputador adicional (y evita introducir sesgo artificial).")
+    bullet(doc, "Regla anti-fuga respecto al objetivo: el target no se incluye como feature. En el experimento principal (neumonias_men5) no se usan hospitalizados_men5 ni defunciones_men5 como predictores. Para el experimento complementario (hospitalizados_men5) se permite usar neumonias_men5 como predictor por diseño explícito, y se reporta de forma transparente.")
+    bullet(doc, "Validación cruzada: KFold(n_splits=5, shuffle=True, random_state=20261221) dentro de GridSearchCV, optimizando neg_mean_squared_error exclusivamente sobre el subconjunto de entrenamiento.")
 
-h(doc, "3.5. Evaluación, Diagnóstico y Reporte", 2)
-bullet(doc, "Métricas obligatorias en validación y prueba: R², MSE, RMSE, MAE y MAPE (MAPE con "
-            "denominador protegido por ε = 10⁻⁹).")
-bullet(doc, "Análisis de residuos: gráfico residuos vs. predicho, histograma, Q-Q normal, prueba LM "
-            "de Breusch-Pagan simplificada y error por segmento (escolaridad).")
-bullet(doc, "Importancia de variables por permutación y exportación de artefactos: modelos .joblib, "
-            "CSV de métricas, predicciones e importancia, figuras PNG y este informe.")
+    h(doc, "3.4. Entrenamiento y Selección de Modelos de Regresión", 2)
+    add_table(doc, ["Código", "Modelo", "Rol / justificación"], [
+        ["RLM", "Regresión Lineal Múltiple", "Línea base paramétrica interpretable; captura relaciones lineales globales."],
+        ["KNNR", "K-Nearest Neighbors Regressor", "No paramétrico; captura patrones locales por similitud tras escalado."],
+        ["DTR", "Decision Tree Regressor", "Modelo de reglas; interpretable y captura no linealidades/umbrales."],
+        ["RFR", "Random Forest Regressor", "Ensamble bagging; reduce varianza y mejora generalización."],
+        ["ANNR", "MLPRegressor (red neuronal)", "Artificial Neural Network para regresión; capta no linealidades con early stopping y regularización L2."],
+        ["Ridge", "Regresión Ridge (L2)", "Complementario; estabiliza coeficientes ante colinealidad de variables calendario."],
+        ["GradientBoosting", "Gradient Boosting Regressor", "Complementario; ensamble aditivo secuencial de alto desempeño en datos tabulares."],
+    ], widths=[2.9, 5.0, 8.3], fontsize=8.5)
 
-# --- 4 ---------------------------------------------------------------------
-h(doc, "4. Estructura Mínima del Informe Detallado", 1)
+    p(doc, "Los hiperparámetros se ajustaron con GridSearchCV (cv=5 en train, scoring = neg_mean_squared_error). El mejor modelo de cada experimento se seleccionó por mayor R² en el conjunto de validación (val), sin usar el conjunto de prueba para elegir ni para ajustar hiperparámetros; posteriormente se evaluó una única vez en prueba (test, hold-out) y se exportó como artefacto .joblib.")
 
-h(doc, "4.1. Portada / Encabezado con ORCID", 2)
-p(doc, "La portada incluye la identificación institucional, los datos del autor, el ORCID verificable "
-       "https://orcid.org/0009-0002-7792-3981 y el enlace directo al video de sustentación, además del "
-       "código QR visible en la primera página, conforme a la sección 5 del documento PY3_ICD.")
+    h(doc, "3.5. Evaluación, Diagnóstico y Reporte", 2)
+    bullet(doc, "Métricas obligatorias en validación y prueba: R², MSE, RMSE, MAE y MAPE. Para MAPE en conteos con ceros exactos se calcula el promedio sobre observaciones con valor real y > 0 (criterio explícito y porcentajes de ceros en el Anexo D).")
+    bullet(doc, "Diagnóstico de residuos: gráfico residuos vs. predicho, histograma, Q-Q normal, prueba de Breusch-Pagan (LM) para homocedasticidad y prueba de D'Agostino-Pearson (K²) para normalidad.")
+    bullet(doc, "Error por segmento: MAE y media real por departamento en el conjunto de prueba (tabla de los 5 departamentos con mayor MAE y archivo CSV completo en resultados/).")
+    bullet(doc, "Importancia de variables: permutation importance (aumento del MSE al permutar cada variable original de entrada, 8 repeticiones) sobre el conjunto de prueba.")
+    bullet(doc, "Artefactos exportados: métricas consolidadas CSV, predicciones CSV, importancia CSV, error por segmento CSV, modelos .joblib, resumen JSON y figuras PNG.")
 
-h(doc, "4.2. Formulación del Problema y Datos", 2)
-h(doc, "4.2.1. Contexto epidemiológico (fuente secundaria)", 3)
-p(doc, "La OMS estima 4,3 millones de muertes anuales en menores de cinco años por IRAs, equivalentes al "
-       "30 % de la mortalidad infantil en ese grupo (citado en Neyra García, 2024). El boletín "
-       "epidemiológico peruano reportó 2 164 520 episodios de IRA en 2023 —promedio de 41 625 por semana "
-       "frente a 37 597 en 2022—, con una tasa de 839,3 episodios por cada 1 000 niños menores de 5 años; "
-       "se notificaron 31 771 episodios de neumonía (12,3 por 1 000), de los cuales el 31,3 % requirió "
-       "hospitalización, y 248 muertes (citado en Neyra García, 2024). El CDC-MINSA registra, hasta la "
-       "SE 01 de 2025, 24 754 episodios en el país, frente a 33 240 en el mismo corte de 2024 "
-       "(Relleno.pdf). Todas estas cifras se citan como antecedentes; no fueron recolectadas por el autor.")
+    # ============================ 4. Desarrollo ============================
+    h(doc, "4. Desarrollo del Proyecto (Estructura del Informe)", 1)
 
-fig(doc, "fig01_episodios_minsa.png",
-    "Figura 1. Episodios de IRA notificados, 2020–2025*. Fuente: CDC-MINSA, transcrito de Relleno.pdf (fuente secundaria). *2025 con corte SE 01.")
+    h(doc, "4.1. Portada / Encabezado con ORCID", 2)
+    p(doc, "La portada incluye identificación institucional (Universidad Nacional del Altiplano, Escuela Profesional de Ingeniería Artificial y Ciencia de Datos), datos del autor, ORCID verificable (https://orcid.org/0009-0002-7792-3981), enlace directo impreso al video de sustentación, enlace al repositorio público de código y código QR en la primera página hacia el video, junto con la nota de uso de datos abiertos reales.")
 
-h(doc, "4.2.2. Antecedente directo", 3)
-p(doc, "Neyra García (2024) formuló un estudio cuantitativo, correlacional y no experimental sobre la "
-       "relación entre conocimiento sobre IRAs y actitud en madres de niños menores de 5 años en "
-       "consultorios externos de pediatría (Lima, 2024). Su población declarada fue de 240 madres "
-       "(estudio censal en el resumen), mientras que en la metodología se calcula una muestra de 148 "
-       "madres con la fórmula de población finita (N = 240, Z = 1,96, p = q = 0,5, E = 0,05); el propio "
-       "documento menciona además «una muestra de población finita de 56 personas». Estas inconsistencias "
-       "se registran como observaciones de la fuente y no se corrigen inventando un valor.")
-p(doc, "El instrumento, tomado de Díaz et al. (2021, citado en Neyra García, 2024), consta de 41 ítems: "
-       "32 de conocimiento (prevención 1–8, manifestaciones clínicas 9–16, factores de riesgo 17–24 y "
-       "complicaciones 25–32; en otra sección se indica 28–32) y 9 de actitud (cognitiva 33–35, "
-       "conductual 36–38, afectiva 39–41). La validez por juicio de expertos fue de 95 % y la "
-       "confiabilidad (α de Cronbach) de 0,494 y 0,409, respectivamente. El plan de análisis previsto "
-       "fue Excel/SPSS con correlación de Spearman. La tesis es una propuesta: no incluye capítulo de "
-       "resultados ni gráficos ejecutados.", italic=True)
+    h(doc, "4.2. Formulación del Problema y Datos", 2)
+    h(doc, "4.2.1. Contexto del problema", 3)
+    p(doc, "Las Infecciones Respiratorias Agudas (IRA) constituyen una de las principales causas de morbilidad en menores de 5 años en el Perú, especialmente en forma de neumonías. La vigilancia epidemiológica semanal del MINSA/CDC registra casos de IRA no neumonía, neumonías y hospitalizaciones/defunciones por grupos de edad, lo que permite analizar patrones temporales y territoriales y construir modelos predictivos de apoyo a la gestión sanitaria.")
+    p(doc, "Problema de modelado: predecir el conteo semanal de neumonías en menores de 5 años (variable discreta de conteo tratada como regresión continua) por departamento, a partir de información temporal (año, semana, mes, trimestre, estacionalidad) y señales epidemiológicas asociadas registradas en vigilancia (IRA no neumonía, neumonías, hospitalizaciones y defunciones en población de 60 años a más).")
 
-h(doc, "4.2.3. Variable objetivo y diccionario de variables", 3)
-p(doc, "Se conserva la operacionalización del antecedente. La variable objetivo principal es continua, "
-       "score_conocimiento (0–8), calculada como promedio de las cuatro dimensiones. La objetivo "
-       "complementaria es score_actitud (0–9), suma de nueve ítems dicotómicos.")
-add_table(doc, ["Variable", "Tipo / escala", "Definición operacional", "Fuente"], [
-    ["score_conocimiento", "Continua 0–8", "Promedio de 4 dimensiones (bueno 7–8, regular 4–6, malo 0–3)", "Derivado de Neyra García (2024)"],
-    ["score_prevencion / manifestaciones / factores / complicaciones", "Ordinal 0–8", "Ítems 1–8 / 9–16 / 17–24 / 25–32", "Neyra García (2024)"],
-    ["score_actitud", "Continua 0–9", "Suma de 9 ítems (positiva 5–9, negativa 0–4)", "Derivado de Neyra García (2024)"],
-    ["score_actitud_cognitiva / conductual / afectiva", "Discreta 0–3", "Ítems 33–35 / 36–38 / 39–41", "Neyra García (2024)"],
-    ["edad_madre, edad_niño", "Continua / meses", "Edad en años y en meses, respectivamente", "SIMULACIÓN"],
-    ["escolaridad, ocupacion, estado_civil, sexo_niño", "Nominal", "Categorías de la encuesta", "SIMULACIÓN (parcialmente calibrada)"],
-    ["episodios_ira, razon_por_10000_hab", "Continua", "Serie anual de IRAs en el Perú", "CDC-MINSA (real, secundaria)"],
-], widths=[4.6, 2.3, 6.2, 3.4], fontsize=8)
+    h(doc, "4.2.2. Descripción del dataset", 3)
+    n = len(df_model)
+    deps = df_model["departamento"].nunique()
+    p(doc, f"Dataset utilizado para modelado: muestra estratificada de {n:,} registros (de 33,937 agregados departamentales; fuente original: 2,340,865 registros distritales/semanales) con cobertura 2000–2025 y {deps} departamentos. No se detectaron valores faltantes ni duplicados por (año, semana, departamento) en la muestra modelada.")
+    add_table(doc, ["Variable", "Tipo", "Descripción", "Rol"], [
+        ["ano", "Numérica (entera)", "Año de registro (2000–2025).", "Predictora"],
+        ["semana", "Numérica (entera)", "Semana epidemiológica (1–53).", "Predictora"],
+        ["mes_aprox", "Numérica (entera)", "Mes aproximado derivado de la semana (1–12).", "Predictora (derivada)"],
+        ["trimestre", "Numérica (entera)", "Trimestre del año (1–4).", "Predictora (derivada)"],
+        ["es_invierno_andino", "Binaria", "1 si mes en mayo–agosto, 0 en caso contrario.", "Predictora (derivada)"],
+        ["departamento", "Categórica", "Departamento del Perú (25 categorías).", "Predictora (one-hot)"],
+        ["ira_no_neumonia", "Numérica (conteo)", "Casos semanales de IRA no neumonía en el departamento.", "Predictora"],
+        ["neumonias_60mas", "Numérica (conteo)", "Neumonías en adultos de 60 años a más.", "Predictora"],
+        ["hospitalizados_60mas", "Numérica (conteo)", "Hospitalizados 60+ por neumonía.", "Predictora"],
+        ["defunciones_60mas", "Numérica (conteo)", "Defunciones 60+ por neumonía.", "Predictora"],
+        ["neumonias_men5", "Numérica (conteo)", "Neumonías en menores de 5 años.", "Target principal (predictor en exp. B)"],
+        ["hospitalizados_men5", "Numérica (conteo)", "Hospitalizados <5 años por neumonía.", "Target secundario"],
+    ], widths=[3.6, 2.5, 6.3, 3.8], fontsize=8)
 
-h(doc, "4.2.4. Justificación del split", 3)
-e0 = EXP["conocimiento"]
-p(doc, f"La partición 70/15/15 produjo {e0['n_train']} registros de entrenamiento, {e0['n_val']} de "
-       f"validación y {e0['n_test']} de prueba. La estratificación por nivel del objetivo conserva la "
-       "proporción de clases y evita que un pliegue quede sin representantes. Como todas las "
-       "transformaciones se estiman solo con el conjunto de entrenamiento dentro del Pipeline, no hay "
-       "fuga de información hacia validación o prueba. Esta justificación es de diseño computacional; "
-       "no se invoca un muestreo hospitalario.")
+    h(doc, "4.2.3. Estadísticos descriptivos (target principal)", 3)
+    s = df_model["neumonias_men5"]
+    add_table(doc, ["Estadístico", "Valor"], [
+        ["Conteo", f"{len(s):,}"],
+        ["Media", f"{s.mean():.3f}"],
+        ["Desviación estándar", f"{s.std():.3f}"],
+        ["Mínimo", f"{s.min():.0f}"],
+        ["Percentil 25%", f"{s.quantile(0.25):.0f}"],
+        ["Mediana (50%)", f"{s.median():.0f}"],
+        ["Percentil 75%", f"{s.quantile(0.75):.0f}"],
+        ["Máximo", f"{s.max():.0f}"],
+    ], widths=[6.0, 4.0], fontsize=9)
+    p(doc, "La distribución es asimétrica positiva (cola derecha, media 28.33 mayor que la mediana 15 y máximo 321 frente a P75 = 34): la mayoría de semanas/departamentos presenta conteos bajos o moderados, pero existen picos epidémicos altos (outliers de alta carga que se conservan por ser eventos sanitarios reales). Esto justifica evaluar modelos no lineales y métricas absolutas (MAE/RMSE) además de R²/MAPE.")
 
-h(doc, "4.3. EDA y Hallazgos Clave", 2)
-p(doc, "Sobre el dataset sintético (n = 240, semilla 20261221) se obtuvo una media de "
-       f"{fmt(e0['resumen_medias']['media_objetivo'])} en score_conocimiento y de "
-       f"{fmt(EXP['actitud']['resumen_medias']['media_score_actitud'])} en score_actitud. La proporción "
-       f"simulada de actitud positiva fue de {fmt(e0['resumen_medias']['pct_actitud_positiva'], 1)} %, "
-       "valor calibrado al 81,7 % publicado por Díaz et al. (2021, citado en Neyra García, 2024). "
-       "La calibración marginal por dimensión de conocimiento se fijó en 28 % bueno / 53 % regular / "
-       "19 % malo, según Coronel et al. (2023, citado en Neyra García, 2024); al promediar cuatro "
-       "dimensiones, la proporción global de nivel bueno disminuye, comportamiento esperado de una media.")
-fig(doc, "fig02_distribucion_target.png", "Figura 2. Distribución de score_conocimiento. SIMULACIÓN ACADÉMICA; no son datos observados.")
-fig(doc, "fig03_dimensiones.png", "Figura 3. Puntajes por dimensión de conocimiento. SIMULACIÓN ACADÉMICA con calibración marginal según fuente secundaria.")
-fig(doc, "fig05_actitud.png", "Figura 4. Distribución de score_actitud. SIMULACIÓN ACADÉMICA calibrada a la proporción publicada por Díaz et al. (2021).")
-fig(doc, "fig04_correlaciones.png", "Figura 5. Matriz de correlación. SIMULACIÓN ACADÉMICA: la dependencia entre variables fue diseñada para ilustrar el pipeline, no observada en el hospital.")
-p(doc, "Lectura de la figura 5: las tres dimensiones de actitud se correlacionan positivamente con el "
-       "puntaje de conocimiento por construcción del generador (dependencia deliberada). Por ello, "
-       "cualquier relación estadística que se reporte más adelante debe interpretarse como una "
-       "propiedad del ejemplo simulado y nunca como un hallazgo sobre madres reales.", italic=True)
+    h(doc, "4.2.4. Justificación del split", 3)
+    e0 = EXP["neumonias_men5"]
+    p(doc, f"Se usó partición 70/15/15: {e0['n_train']:,} registros para entrenamiento (donde se ajustan parámetros e hiperparámetros con CV), {e0['n_val']:,} para validación (selección del mejor modelo) y {e0['n_test']:,} para prueba (evaluación final objetiva, hold-out). La estratificación por cuartiles del target preserva la distribución de conteos —incluidos los casos en cero y los picos— en los tres subconjuntos. Todas las transformaciones (escalado y one-hot) se ajustan dentro de cada Pipeline/fold, evitando fuga de información (data leakage).")
 
-make_flow_diagram(FIG / "fig_flujo_pipeline.png")
+    h(doc, "4.3. EDA y Hallazgos Clave", 2)
+    p(doc, "El EDA se realizó sobre la muestra estratificada real (6,000 filas) y se contrastó con el agregado completo (33,937 filas). Los principales hallazgos cuantitativos son:")
+    anual_full_txt = "2019 registró 25,663 neumonías <5 a nivel agregado frente a 7,520 en 2020 y 9,396 en 2021, recuperándose a 21,810 en 2022"
+    bullet(doc, f"Tendencia temporal: variación interanual marcada; la caída de 2020–2021 coincide con la pandemia COVID-19 y es visible tanto en la muestra como en el agregado completo ({anual_full_txt}), con recuperación posterior.")
+    m_mes = df_model.groupby("mes_aprox")["neumonias_men5"].mean()
+    mes_top3 = m_mes.sort_values(ascending=False).head(3)
+    txt_meses = ", ".join(f"mes {int(k)}: {v:.2f}" for k, v in mes_top3.items())
+    bullet(doc, f"Estacionalidad: los promedios mensuales más altos se concentran en mayo–julio ({txt_meses} casos semanales por departamento), dentro de la ventana de invierno mayo–agosto; los más bajos se observan en febrero ({m_mes.loc[2]:.2f}) y marzo ({m_mes.loc[3]:.2f}).")
+    top_dep = df_model.groupby("departamento")["neumonias_men5"].mean().sort_values(ascending=False).head(5)
+    txt_dep = ", ".join(f"{k.title()} ({v:.1f})" for k, v in top_dep.items())
+    bullet(doc, f"Heterogeneidad geográfica: los mayores promedios semanales de neumonías <5 corresponden a {txt_dep}, asociados al tamaño poblacional y volumen de atención/reporte; ello aporta señal territorial al modelo.")
+    r_hosp = df_model["neumonias_men5"].corr(df_model["hospitalizados_men5"])
+    r_ira = df_model["neumonias_men5"].corr(df_model["ira_no_neumonia"])
+    c_num = df_model[["semana", "mes_aprox", "trimestre", "es_invierno_andino", "ira_no_neumonia", "neumonias_60mas", "hospitalizados_60mas", "defunciones_60mas"]].corr().abs()
+    c_triu = c_num.where(np.triu(np.ones(c_num.shape), k=1).astype(bool))
+    (ca, cb), rmax = c_triu.stack().idxmax(), c_triu.max().max()
+    r_cal2 = df_model["mes_aprox"].corr(df_model["trimestre"])
+    bullet(doc, f"Correlación con el objetivo: neumonias_men5 se correlaciona positivamente con hospitalizados_men5 (r = {r_hosp:.3f}, relación lógica paciente hospitalizado por neumonía) y con ira_no_neumonia (r = {r_ira:.3f}), indicando que la carga general de IRA acompaña los brotes de neumonía infantil.")
+    bullet(doc, f"Diagnóstico de multicolinealidad entre predictores: las variables calendario derivadas de la misma semana presentan correlación muy alta ({ca}–{cb}: r = {rmax:.3f}; mes_aprox–trimestre: r = {r_cal2:.3f}) y los indicadores de 60+ también correlacionan (neumonias_60mas–hospitalizados_60mas: r = {df_model['neumonias_60mas'].corr(df_model['hospitalizados_60mas']):.3f}). Esta colinealidad explica que RLM y Ridge lineales rindan casi igual y motiva incluir Ridge (L2) como estabilizador frente a modelos de ensamble basados en árboles, que son menos sensibles a predictores redundantes.")
+    bullet(doc, "Distribución del target y outliers: asimetría positiva con picos extremos (máximo 321 vs. mediana 15). No se recortan ni eliminan outliers epidémicos para no sesgar el modelo ante brotes reales; se evalúa su efecto en residuos y error por segmento.")
 
-h(doc, "4.4. Diseño del Pipeline", 2)
-fig(doc, "fig_flujo_pipeline.png", "Figura 6. Arquitectura del framework reproducible, derivada de la sección 3 de PY3_ICD.", width=16)
-p(doc, "El código se organiza en funciones (generar_datos_secundarios, generar_dataset_sintetico, "
-       "hacer_figuras, correr_experimento) y una clase de configuración cargada desde config.yaml. "
-       "Para reproducir: ejecutar `py codigo/pipeline.py` y luego `py codigo/generar_informe.py`. "
-       "La semilla fija garantiza que métricas y figuras sean idénticas en cada ejecución.")
+    fig(doc, "fig01_serie_anual.png", "Figura 1. Evolución anual de neumonías y hospitalizaciones en menores de 5 años (muestra MINSA/CDC, 2000–2025).")
+    fig(doc, "fig02_distribucion_target.png", "Figura 2. Distribución del target: neumonías en menores de 5 años (conteo semanal por departamento).")
+    fig(doc, "fig03_estacionalidad.png", "Figura 3. Estacionalidad mensual aproximada de neumonías en menores de 5 años (mayo–agosto en rojo).")
+    fig(doc, "fig04_departamentos.png", "Figura 4. Promedio semanal de neumonías en <5 años por departamento (Top 15).")
+    fig(doc, "fig05_correlaciones.png", "Figura 5. Matriz de correlación de variables numéricas.")
+    fig(doc, "fig06_box_trimestre.png", "Figura 6. Distribución de neumonías en <5 años por trimestre.")
 
-h(doc, "4.5. Resultados y Comparativa de Modelos", 2)
-nota(doc, "ADVERTENCIA: las métricas de esta sección proceden exclusivamente del dataset SINTÉTICO. "
-          "Son ejemplos ilustrativos del funcionamiento del pipeline y NO resultados empíricos del "
-          "proyecto de investigación citado ni del hospital.")
+    h(doc, "4.4. Diseño del Pipeline", 2)
+    p(doc, "El framework implementa el flujo extremo a extremo exigido por la guía y la rúbrica, ilustrado en la Figura 7:")
+    bullet(doc, "Ingesta y preparación (preparar_datos.py): descarga opcional del CSV oficial, lectura por chunks con separador “;”, agregación por (año, semana, departamento), variables derivadas y muestreo estratificado reproducible.")
+    bullet(doc, "Validación y EDA (pipeline.py): control de esquema, tipos, nulos, duplicados y rango de semanas; generación automática de figuras y estadísticos.")
+    bullet(doc, "Preprocesamiento encapsulado: ColumnTransformer con StandardScaler (numéricas) + OneHotEncoder (departamento) dentro de un Pipeline de scikit-learn.")
+    bullet(doc, "Modelado: 7 regresores con GridSearchCV (CV=5 en train) y función de pérdida MSE.")
+    bullet(doc, "Selección y evaluación: elección del mejor modelo por R² en validación y evaluación final en prueba con R², MSE, RMSE, MAE y MAPE.")
+    bullet(doc, "Diagnóstico y exportación: residuos (Q-Q, Breusch-Pagan, D'Agostino-Pearson), error por segmento, importancia por permutación, modelos .joblib, CSVs, JSON y figuras PNG.")
 
-h(doc, "4.5.1. Experimento A — objetivo score_conocimiento", 3)
-tabla_metricas(doc, "conocimiento")
-p(doc, f"Mejor modelo global: {EXP['conocimiento']['mejor_modelo']} (R² test = "
-       f"{fmt(met[(met.experimento=='conocimiento') & (met.modelo==EXP['conocimiento']['mejor_modelo'])]['test_R2'].iloc[0])}; "
-       f"RMSE test = {fmt(met[(met.experimento=='conocimiento') & (met.modelo==EXP['conocimiento']['mejor_modelo'])]['test_RMSE'].iloc[0])}). "
-       "Entre los cinco modelos obligatorios, la línea base RLM alcanzó el mejor R² en prueba, mientras "
-       "que los modelos de árbol y la red neuronal mostraron mayor sensibilidad a la partición. El "
-       "descenso de R² entre validación y prueba se discute en limitaciones.")
-fig(doc, "fig_pred_real_conocimiento.png", "Figura 7. Predicción vs. valor real (mejor modelo, objetivo conocimiento). SIMULACIÓN.")
-fig(doc, "fig_residuos_conocimiento.png", "Figura 8. Diagnóstico de residuos (objetivo conocimiento). SIMULACIÓN.")
-fig(doc, "fig_importancia_conocimiento.png", "Figura 9. Importancia por permutación (objetivo conocimiento). SIMULACIÓN.")
-fig(doc, "fig_comparativa_conocimiento.png", "Figura 10. Comparativa de modelos (objetivo conocimiento). SIMULACIÓN.")
+    fig(doc, "fig_flujo_pipeline.png", "Figura 7. Diagrama de flujo del framework reproducible implementado (adaptado de la sección 3 de la guía PY3_ICD).", width=14.8)
 
-h(doc, "4.5.2. Experimento B — objetivo score_actitud", 3)
-tabla_metricas(doc, "actitud")
-p(doc, f"Mejor modelo global: {EXP['actitud']['mejor_modelo']} (R² test = "
-       f"{fmt(met[(met.experimento=='actitud') & (met.modelo==EXP['actitud']['mejor_modelo'])]['test_R2'].iloc[0])}; "
-       f"RMSE test = {fmt(met[(met.experimento=='actitud') & (met.modelo==EXP['actitud']['mejor_modelo'])]['test_RMSE'].iloc[0])}). "
-       "El patrón es análogo: la regularización lineal stabiliza la predicción frente a la varianza de "
-       "los modelos no lineales en una muestra simulada de solo 240 observaciones.")
-fig(doc, "fig_pred_real_actitud.png", "Figura 11. Predicción vs. valor real (mejor modelo, objetivo actitud). SIMULACIÓN.")
-fig(doc, "fig_residuos_actitud.png", "Figura 12. Diagnóstico de residuos (objetivo actitud). SIMULACIÓN.")
-fig(doc, "fig_importancia_actitud.png", "Figura 13. Importancia por permutación (objetivo actitud). SIMULACIÓN.")
-fig(doc, "fig_comparativa_actitud.png", "Figura 14. Comparativa de modelos (objetivo actitud). SIMULACIÓN.")
+    p(doc, "Decisiones de ingeniería de características:")
+    bullet(doc, "Se emplean variables calendario (semana, mes_aprox, trimestre, es_invierno_andino) porque la estacionalidad es el principal motor epidemiológico de las IRAs; se incluyen tanto semana como mes/trimestre para dar flexibilidad a modelos no lineales de capturar forma funcional fina o gruesa.")
+    bullet(doc, "Se excluye de los predictores del experimento principal cualquier variable que derive directamente del target (hospitalizados_men5, defunciones_men5), evitando fuga de información trivial. En cambio, se usan indicadores de adultos 60+ e IRA no neumonía como proxy contemporáneo de la circulación viral comunitaria.")
+    bullet(doc, "Departamento se codifica con OneHotEncoder (25 indicadores) en lugar de un ordinal arbitrario, y StandardScaler deja a los árboles invariantes en escala mientras iguala escalas para KNNR, ANNR, RLM y Ridge.")
 
-h(doc, "4.5.3. Diagnóstico de residuos y errores por segmento", 3)
-add_table(doc, ["Experimento", "LM de Breusch-Pagan", "p-valor", "Interpretación (α = 0,05)"], [
-    ["Conocimiento", fmt(EXP["conocimiento"]["bp_lm"]), fmt(EXP["conocimiento"]["bp_p"], 4),
-     "No se rechaza homocedasticidad" if EXP["conocimiento"]["bp_p"] > 0.05 else "Se rechaza homocedasticidad"],
-    ["Actitud", fmt(EXP["actitud"]["bp_lm"]), fmt(EXP["actitud"]["bp_p"], 4),
-     "No se rechaza homocedasticidad" if EXP["actitud"]["bp_p"] > 0.05 else "Se rechaza homocedasticidad"],
-], widths=[3.5, 4.0, 3.0, 6.0], fontsize=8.5)
-p(doc, "El error absoluto medio por segmento de escolaridad se reporta en resultados/"
-       "error_por_segmento_*.csv; su lectura es ilustrativa porque la escolaridad fue generada por "
-       "simulación. Las tres variables de actitud concentran la importancia predictiva en el "
-       "experimento A (ver figura 9), coherente con el diseño del generador.")
+    h(doc, "4.5. Resultados y Comparativa de Modelos", 2)
+    p(doc, "Se ejecutaron dos experimentos bajo el mismo protocolo. El experimento A predice neumonias_men5 (objetivo principal). El experimento B predice hospitalizados_men5 (objetivo complementario de gestión hospitalaria). En todas las tablas, la fila sombreada corresponde al mejor modelo seleccionado por R² en validación.")
 
-h(doc, "4.6. Limitaciones, Ética y Trabajo Futuro", 2)
-bullet(doc, "Limitación principal: inexistencia de base de datos primaria y de acceso a los registros "
-            "del hospital. En consecuencia, no se reportan estadísticas de madres reales ni se "
-            "contrasta la hipótesis correlacional de la tesis.")
-bullet(doc, "Limitación metodológica: el dataset sintético reproduce la estructura del instrumento y "
-            "algunas proporciones publicadas, pero la dependencia entre variables fue diseñada; "
-            "los R² y errores no son generalizables.")
-bullet(doc, "Limitación del instrumento antecedente: α de Cronbach de 0,494 y 0,409, por debajo del "
-            "umbral usual de 0,70, además de las inconsistencias documentadas (240/148/56; ítems 25–32 "
-            "vs. 28–32).")
-bullet(doc, "Limitación computacional: la red neuronal (ANNR) alcanzó el límite de 1500 iteraciones en "
-            "algunos pliegues sin convergencia completa; se recomienda escalamiento adicional o "
-            "early stopping en trabajos futuros.")
-bullet(doc, "Ética: se respetan los principios de autonomía, beneficencia y justicia declarados en la "
-            "tesis de referencia. No se usan datos personales; el ORCID del autor de la tesis se cita "
-            "como fuente y no se apropia. La naturaleza simulada se declara en portada, en cada figura "
-            "y en la sección de resultados.")
-bullet(doc, "Trabajo futuro: gestionar un convenio con la institución de salud para acceder a datos "
-            "reales anonimizados, reformular el objetivo como clasificación de niveles de "
-            "conocimiento/actitud y validar el instrumento con una muestra representativa.")
+    h(doc, "4.5.1. Experimento A – Target: neumonías en menores de 5 años", 3)
+    tabla_metricas_split(doc, "neumonias_men5", "Tabla A")
+    best_a = EXP["neumonias_men5"]["mejor_modelo"]
+    row_a = met[(met.experimento == "neumonias_men5") & (met.modelo == best_a)].iloc[0]
+    p(doc, f"Mejor modelo (seleccionado por R² de validación): {best_a} (R² val = {fmt(row_a['val_R2'])}, RMSE val = {fmt(row_a['val_RMSE'], 2)}). Desempeño final en prueba (hold-out): R² = {fmt(row_a['test_R2'])}, MSE = {fmt(row_a['test_MSE'], 2)}, RMSE = {fmt(row_a['test_RMSE'], 2)}, MAE = {fmt(row_a['test_MAE'], 2)} y MAPE (sobre y>0) = {fmt(row_a['test_MAPE'], 2)}%.")
+    imp_a = pd.read_csv(RES / "importancia_neumonias_men5.csv").head(3)
+    txt_imp_a = ", ".join(f"{r.variable} ({r.importancia:.1f})" for r in imp_a.itertuples())
+    p(doc, f"Interpretación: GradientBoosting supera claramente a la línea base lineal (RLM R² test = {fmt(met[(met.experimento=='neumonias_men5')&(met.modelo=='RLM')]['test_R2'].iloc[0])}) y a KNNR en prueba. En importancia por permutación (aumento del MSE al permutar), las tres variables más influyentes son {txt_imp_a}: predomina la carga contemporánea de IRA no neumonía, seguida de efectos interanuales (año) y territoriales (departamento). La brecha entre R² de validación (0.864) y prueba (0.913) refleja variabilidad muestral entre particiones, no sobreajuste severo (en train/CV no hay evidencia de caída de desempeño fuera de muestra).")
+    fig(doc, "fig_pred_real_neumonias_men5.png", "Figura 8. Predicción vs. valor real del mejor modelo en prueba (neumonías <5 años).")
+    fig(doc, "fig_residuos_neumonias_men5.png", "Figura 9. Diagnóstico de residuos del mejor modelo (neumonías <5 años).")
+    fig(doc, "fig_importancia_neumonias_men5.png", "Figura 10. Importancia de variables por permutación sobre prueba (neumonías <5 años).")
+    fig(doc, "fig_comparativa_neumonias_men5.png", "Figura 11. Comparativa de R² y RMSE (escalado) en prueba entre los 7 modelos (neumonías <5 años).")
 
-# --- 5 ---------------------------------------------------------------------
-h(doc, "5. Forma y Condiciones de Entrega", 1)
-p(doc, "El documento PY3_ICD exige tomar como referencia de estilo y estructura el archivo "
-       "«template.pdf». Dicho archivo no se encuentra disponible en la carpeta de trabajo; en su "
-       "lugar se ha seguido literalmente el orden de secciones del propio PY3_ICD, que es la rúbrica "
-       "vigente. Esta ausencia se declara explícitamente.")
-add_table(doc, ["Condición", "Estado en este paquete"], [
-    ["Informe físico impreso y anillado/encuadernado", "Documento DOCX listo para imprimir y encuadernar"],
-    ["Enlace al repositorio de código (si el curso lo solicita)",
-     "Carpeta codigo/ incluida y versionada localmente; pegar en " + REPO_URL + " tu URL real (marcado como REEMPLAZAR)"],
-    ["Código QR en la primera página hacia el video",
-     "QR provisional generado; regenerar con la URL pública definitiva"],
-    ["Video visible en la primera página",
-     "Grabación realizada: " + VIDEO_LOCAL + ". El enlace público aún debe pegarse en la portada."],
-    ["Duración del video ≤ 10 minutos (estricta)",
-     "Cumplido: " + VIDEO_DURACION + " (verificado en el archivo MP4)"],
-    ["Permisos: YouTube No Listado/Oculto o Google Drive, acceso a cualquier persona con el enlace",
-     "PENDIENTE: subir el MP4 y compartirlo públicamente; si queda privado, la nota de sustentación es 0"],
-], widths=[8.0, 8.5], fontsize=8.5)
-p(doc, "Contenido que debe explicar el video: el pipeline, las decisiones de EDA, los modelos "
-       "(RLM, KNNR, DTR, RFR, ANNR y complementarios), las métricas (R², MSE, RMSE, MAE, MAPE) y los "
-       "resultados, con énfasis en la distinción entre datos secundarios reales y simulación.", italic=True)
+    h(doc, "4.5.2. Experimento B – Target: hospitalizados en menores de 5 años", 3)
+    tabla_metricas_split(doc, "hospitalizados_men5", "Tabla B")
+    best_b = EXP["hospitalizados_men5"]["mejor_modelo"]
+    row_b = met[(met.experimento == "hospitalizados_men5") & (met.modelo == best_b)].iloc[0]
+    p(doc, f"Mejor modelo (seleccionado por R² de validación): {best_b} (R² val = {fmt(row_b['val_R2'])}, RMSE val = {fmt(row_b['val_RMSE'], 2)}). Desempeño final en prueba: R² = {fmt(row_b['test_R2'])}, MSE = {fmt(row_b['test_MSE'], 2)}, RMSE = {fmt(row_b['test_RMSE'], 2)}, MAE = {fmt(row_b['test_MAE'], 2)} y MAPE (sobre y>0) = {fmt(row_b['test_MAPE'], 2)}%.")
+    imp_b = pd.read_csv(RES / "importancia_hospitalizados_men5.csv").head(3)
+    txt_imp_b = ", ".join(f"{r.variable} ({r.importancia:.1f})" for r in imp_b.itertuples())
+    p(doc, f"Interpretación: GradientBoosting también lidera en validación (R² val = {fmt(row_b['val_R2'])}, por encima de RFR con 0.904) y en prueba (R² = {fmt(row_b['test_R2'])}, a muy corta distancia de ANNR con 0.903 y RFR con 0.903). Las variables con mayor importancia por permutación son {txt_imp_b}; la dominancia de neumonias_men5 explica el R² elevado porque la hospitalización por neumonía es un subconjunto clínico directo de la neumonía. Este experimento es útil para estimar demanda hospitalaria a partir de casos confirmados, pero no representa un pronóstico independiente de casos.")
+    fig(doc, "fig_pred_real_hospitalizados_men5.png", "Figura 12. Predicción vs. valor real del mejor modelo en prueba (hospitalizados <5 años).")
+    fig(doc, "fig_residuos_hospitalizados_men5.png", "Figura 13. Diagnóstico de residuos del mejor modelo (hospitalizados <5 años).")
+    fig(doc, "fig_importancia_hospitalizados_men5.png", "Figura 14. Importancia de variables por permutación sobre prueba (hospitalizados <5 años).")
+    fig(doc, "fig_comparativa_hospitalizados_men5.png", "Figura 15. Comparativa de R² y RMSE (escalado) en prueba entre los 7 modelos (hospitalizados <5 años).")
 
-# --- 6 ---------------------------------------------------------------------
-h(doc, "6. Rúbrica de Evaluación (Escala Vigesimal — 20 puntos)", 1)
-p(doc, "Se reproduce la rúbrica de PY3_ICD y se añade una columna con la evidencia concreta incluida "
-       "en este paquete. La calificación final corresponde al docente.")
-add_table(doc, ["Criterio", "Logrado / Excelente", "Pts", "Evidencia en este informe"], [
-    ["1. Dataset y Formulación", "Dataset real/pertinente con volumen adecuado, objetivo claro, ORCID visible y splits sin fuga (2)",
-     "2", "Portada con ORCID; dataset secundario real (MINSA) + sintético rotulado; sec. 4.2 y 4.2.4"],
-    ["2. EDA y Preprocesamiento", "EDA riguroso (faltantes, outliers, correlaciones) y transformaciones encapsuladas en pipeline (4)",
-     "4", "Sec. 3.2–3.3 y 4.3; figuras 2–5; ColumnTransformer en pipeline.py"],
-    ["3. Modelado de Regresión y Métricas", "RLM, KNNR, DTR, RFR, ANNR y complementarios con CV; R², MSE, RMSE, MAE, MAPE y residuos (4)",
-     "4", "Sec. 3.4–3.5 y 4.5; tablas de métricas; figuras 7–14"],
-    ["4. Informe Físico y Template", "Informe completo según template.pdf, impresión limpia, tablas/gráficos interpretados y trazabilidad (4)",
-     "4", "Documento DOCX completo; ausencia de template.pdf declarada en sec. 5"],
-    ["5. Sustentación (video 10 min) y Permisos", "Explica fluidamente el pipeline y métricas en ≤10 min; enlace abierto sin restricciones (4)",
-     "4", "Portada con enlace y QR; guía de contenidos en sec. 5 ( pendiente de grabación )"],
-    ["6. Complejidad y Relevancia", "Framework modular bien diseñado, hallazgos accionables y discusión crítica de limitaciones/ética (2)",
-     "2", "config.yaml + funciones desacopladas; sec. 4.6 con limitaciones, ética y trabajo futuro"],
-], widths=[3.3, 5.4, 1.0, 6.8], fontsize=7.8)
-p(doc, "PUNTAJE TOTAL: 20", bold=True)
+    h(doc, "4.5.3. Diagnóstico de residuos (homocedasticidad, normalidad) y error por segmento", 3)
+    ea, eb = EXP["neumonias_men5"], EXP["hospitalizados_men5"]
+    add_table(doc, ["Experimento", "BP LM", "BP p-valor", "K² normalidad", "p normalidad", "Lectura (α = 0.05)"], [
+        ["Neumonías <5", fmt(ea["bp_lm"], 2), sci(ea["bp_p"]), fmt(ea["norm_k2"], 2), sci(ea["norm_p"]), "Heterocedasticidad; residuos no normales"],
+        ["Hospitalizados <5", fmt(eb["bp_lm"], 2), sci(eb["bp_p"]), fmt(eb["norm_k2"], 2), sci(eb["norm_p"]), "Heterocedasticidad; residuos no normales"],
+    ], widths=[3.0, 1.8, 2.3, 2.2, 2.3, 4.6], fontsize=8.5)
+    p(doc, "Los gráficos Q-Q (Figuras 9 y 13) muestran colas más pesadas que la normal en valores extremos, y la prueba formal de D'Agostino-Pearson lo confirma estadísticamente (p < 0.001 en ambos casos). Asimismo, Breusch-Pagan rechaza la homocedasticidad (p ≈ 1.47×10⁻⁵¹ y 8.78×10⁻⁴⁵): la varianza del error crece en semanas de alta carga epidémica. Como los modelos ganadores son de ensamble (no paramétricos), la inferencia predictiva por intervalos de confianza clásicos no es requisito para su validez puntual, pero para producción sanitaria conviene modelar conteos (Poisson / Binomial Negativa o quantile regression) y construir intervalos de predicción empíricos.")
 
-# --- Referencias -----------------------------------------------------------
-doc.add_page_break()
-h(doc, "Referencias", 1)
-refs = [
-    "Centro Nacional de Epidemiología, Prevención y Control de Enfermedades. (2025). Episodios de IRA, "
-    "Perú 2020–2025 [Archivo PDF: Relleno.pdf]. Ministerio de Salud.",
-    "Coronel et al. (2023). Conocimientos y acciones para la prevención de infecciones respiratorias "
-    "agudas en madres de niños menores de 5 años [Resumen de antecedente]. Citado en Neyra García (2024).",
-    "Díaz et al. (2021). Conocimientos y actitud ante infecciones respiratorias agudas en madres de "
-    "niños menores de 5 años [Instrumento y resultados de antecedente]. Citado en Neyra García (2024).",
-    "Guaranda (2021). Infecciones respiratorias agudas y prevalencia en niños de 5 años, Ecuador "
-    "[Resumen de antecedente]. Citado en Neyra García (2024).",
-    "Hunter, J. D. (2007). Matplotlib: A 2D graphics environment. Computing in Science & Engineering, 9(3), 90–95.",
-    "McKinney, W. (2010). Data structures for statistical computing in Python. Proceedings of the 9th Python in Science Conference, 56–61.",
-    "Neyra García, A. (2024). Conocimiento sobre infecciones respiratorias agudas y actitud de las madres "
-    "en niños menores de 5 años que asisten a los consultorios externos de pediatría del hospital "
-    "nacional, Lima 2024 [Trabajo académico para optar el Título de Especialista en Enfermería "
-    "Pediátrica, Universidad Privada Norbert Wiener].",
-    "Pardias et al. (2023). Nivel de conocimiento sobre factores de riesgo de infecciones respiratorias "
-    "agudas en madres de niños menores de 5 años, Cuba [Resumen de antecedente]. Citado en Neyra García (2024).",
-    "Pedregosa, F., Varoquaux, G., Gramfort, A., Michel, V., Thirion, B., Grisel, O., ... & Vanderplas, J. "
-    "(2011). Scikit-learn: Machine learning in Python. Journal of Machine Learning Research, 12, 2825–2830.",
-    "Universidad Nacional del Altiplano. (2026). PY3_ICD: Proyecto Integrador — Pipeline End-to-End de "
-    "Ciencia de Datos y Modelado de Regresión [Documento del curso de Introducción a la Ciencia de Datos].",
-]
-for r in refs:
-    par = doc.add_paragraph(r)
-    par.paragraph_format.first_line_indent = Cm(-0.6)
-    par.paragraph_format.left_indent = Cm(0.6)
-    for run in par.runs:
-        run.font.size = Pt(9.5)
-p(doc, "Nota: las referencias de antecedentes se citan a través de Neyra García (2024) porque no se "
-       "consultaron los documentos originales; se registra esta condición de fuente secundaria.",
-  italic=True, size=8.5)
+    seg_rows = []
+    for etq, lbl in [("neumonias_men5", "Neumonías <5"), ("hospitalizados_men5", "Hospitalizados <5")]:
+        seg = pd.read_csv(RES / f"error_por_segmento_{etq}.csv").head(5)
+        for r in seg.itertuples():
+            seg_rows.append([lbl, r.segmento.title(), int(r.n), fmt(r.mae, 2), fmt(r.media_real, 2)])
+    add_table(doc, ["Experimento", "Departamento", "n test", "MAE test", "Media real"], seg_rows,
+              widths=[4.0, 3.8, 2.0, 3.2, 3.2], fontsize=8.5)
+    s_lima = pd.read_csv(RES / "error_por_segmento_neumonias_men5.csv").iloc[0]
+    rel_lima = s_lima["mae"] / s_lima["media_real"] * 100
+    p(doc, f"Análisis de error por segmento (tabla con los 5 departamentos de mayor MAE en prueba): el error absoluto se concentra donde la incidencia media es mayor —por ejemplo, {s_lima['segmento'].title()} presenta el MAE más alto ({s_lima['mae']:.2f} en neumonías <5), pero su media real semanal también es la más elevada ({s_lima['media_real']:.2f} casos), de modo que el error relativo respecto a su propia media es ≈{rel_lima:.1f}%. A nivel general, el modelo es más preciso en términos relativos en departamentos de mediana incidencia y menos preciso en puntos pequeños donde un error de 3–5 casos equivale a un porcentaje alto (efecto que también eleva el MAPE). La tabla completa de los 25 departamentos se exporta en resultados/error_por_segmento_*.csv.")
 
-# --- Anexos ----------------------------------------------------------------
-h(doc, "Anexos", 1)
-h(doc, "Anexo A. Inventario de datos secundarios disponibles", 2)
-add_table(doc, ["Fuente", "Dato citado", "Uso en el informe"], [
-    ["OMS (citada en Neyra García, 2024)", "4,3 millones de muertes/año en <5 años; 30 % de la mortalidad infantil", "Contexto, sec. 4.2.1"],
-    ["Boletín epidemiológico (citado en la tesis)", "2 164 520 episodios de IRA en 2023; tasa 839,3/1 000; 31 771 neumonías; 248 muertes", "Contexto, sec. 4.2.1"],
-    ["CDC-MINSA (Relleno.pdf)", "Serie 2020–2025: 35 759 / 14 001 / 36 811 / 29 265 / 33 240 / 24 754 episodios", "Figura 1 y datos_secundarios_minsa.csv"],
-    ["Díaz et al. (2021, vía tesis)", "Actitud positiva 81,7 %; rs = 0,104; 0,198; 0,183", "Calibración de la simulación"],
-    ["Coronel et al. (2023, vía tesis)", "Conocimiento alto 28 %, medio 53 %, bajo 19 %; Spearman 0,36", "Calibración de la simulación"],
-    ["Neyra García (2024)", "41 ítems, α = 0,494 y 0,409, N = 240 / n = 148", "Operacionalización y discusión"],
-], widths=[4.5, 7.0, 5.0], fontsize=8)
+    h(doc, "4.6. Discusión", 2)
+    p(doc, f"Los resultados confirman que un pipeline reproducible permite pasar de datos abiertos crudos a modelos comparables con trazabilidad completa. Para neumonías en menores de 5 años, Gradient Boosting fue seleccionado como el mejor modelo (R² prueba = {fmt(row_a['test_R2'])}, RMSE = {fmt(row_a['test_RMSE'], 2)}, MAE = {fmt(row_a['test_MAE'], 2)}), lo que indica alta capacidad explicativa predictiva a partir de señales temporales, territoriales y epidemiológicas agregadas.")
+    bullet(doc, "RLM y Ridge funcionan como línea base lineal estable (R² test ≈ 0.793 en neumonías); su diferencia de ~0.12 en R² respecto a GradientBoosting evidencia relaciones no lineales e interacciones territorio-temporales importantes.")
+    bullet(doc, "Árboles y ensambles (DTR, RFR, ANNR, GradientBoosting) capturan umbrales y estacionalidades no lineales; RFR y ANNR quedan cerca de GradientBoosting en el experimento A (R² ≈ 0.90), lo que confirma la robustez de métodos no lineales.")
+    bullet(doc, "KNNR mejora a la línea base lineal en neumonías (R² test 0.844) pero queda por debajo de los ensambles por sensibilidad a la densidad local en espacios de alta dimensión tras one-hot.")
+    bullet(doc, "ANNR obtiene resultados muy competitivos (R² test 0.901 en neumonías y 0.903 en hospitalizados) con un hiperparámetro simple, aunque con mayor variabilidad de entrenamiento que GradientBoosting.")
+    bullet(doc, "El experimento de hospitalizados alcanza alto R² por su fuerte relación definicional con neumonías; es útil para planificación de camas, pero no debe interpretarse como una relación causal independiente.")
 
-h(doc, "Anexo B. Estructura del paquete reproducible", 2)
-add_table(doc, ["Ruta", "Contenido"], [
-    ["codigo/config.yaml", "Parámetros, semilla, objetivo y lista de modelos"],
-    ["codigo/pipeline.py", "Ingesta, EDA, preprocesamiento, modelado, evaluación y artefactos"],
-    ["codigo/generar_informe.py", "Construcción automática del informe DOCX"],
-    ["datos/datos_secundarios_minsa.csv", "Serie real del CDC-MINSA (fuente secundaria)"],
-    ["datos/dataset_sintetico.csv", "240 registros sintéticos con semilla 20261221"],
-    ["figuras/*.png", "Gráficos analíticos y diagrama de flujo"],
-    ["resultados/*.csv, *.joblib, resumen.json", "Métricas, predicciones, importancia y modelos exportados"],
-    ["informe/Informe_Tecnico_Proyecto_Integrador.docx", "Informe físico listo para impresión"],
-], widths=[6.3, 10.2], fontsize=8.5)
+    h(doc, "4.7. Conclusiones", 2)
+    bullet(doc, "Se implementó un pipeline end-to-end reproducible sobre datos reales del MINSA/CDC (IRA, 2000–2025; 2,340,865 registros crudos → 33,937 agregados → muestra estratificada de 6,000), cumpliendo ingesta, validación, EDA, preprocesamiento encapsulado, modelado con CV, selección por validación, evaluación en prueba y diagnóstico completo.")
+    bullet(doc, f"El mejor modelo para predecir neumonías en menores de 5 años fue GradientBoosting (R² test {fmt(row_a['test_R2'])}, MSE test {fmt(row_a['test_MSE'], 2)}, RMSE {fmt(row_a['test_RMSE'], 2)}, MAE {fmt(row_a['test_MAE'], 2)}, MAPE sobre casos positivos {fmt(row_a['test_MAPE'], 2)}%), superando a RLM, KNNR, DTR, RFR, ANNR y Ridge bajo el mismo protocolo de partición.")
+    bullet(doc, f"Para el objetivo complementario de hospitalizados <5 también ganó GradientBoosting por validación (R² test {fmt(row_b['test_R2'])}, RMSE {fmt(row_b['test_RMSE'], 2)}, MAE {fmt(row_b['test_MAE'], 2)}), muy seguido por ANNR y RFR.")
+    bullet(doc, "La importancia por permutación identifica a ira_no_neumonia, año y departamento como las principales señales para neumonías <5 (y neumonias_men5 para hospitalizados), coherentes con la carga epidémica, la tendencia interanual y la heterogeneidad geográfica halladas en el EDA.")
+    bullet(doc, "El diagnóstico de residuos evidencia heterocedasticidad (Breusch-Pagan significativo) y colas pesadas no normales en picos epidémicos; por ello las recomendaciones operativas deben acompañarse de intervalos de predicción y monitoreo continuo.")
 
-h(doc, "Anexo C. Bitácora de decisiones de integridad", 2)
-bullet(doc, "Se prescindió del capítulo de resultados de la tesis porque no existe: es una propuesta.")
-bullet(doc, "No se extrajeron ni se elaboraron gráficos que sugieran encuestas aplicadas por el estudiante.")
-bullet(doc, "Los porcentajes de la simulación se calibraron con fuentes publicadas y se declaran como tales.")
-bullet(doc, "El ORCID de la portada es el del estudiante; el de la tesis se trata como dato bibliográfico.")
-bullet(doc, "La ausencia de template.pdf y de video/QR definitivos se declara sin sustituirse por enlaces falsos.")
+    h(doc, "4.8. Limitaciones, Ética y Trabajo Futuro", 2)
+    bullet(doc, "Limitación de datos: los datos son agregados (semana/departamento) y no incluyen covariables clínicas individuales, temperatura/humedad, cobertura de vacunación ni densidad poblacional; el modelo captura asociaciones históricas, no causalidad.")
+    bullet(doc, "Ventana temporal de las covariables (horizonte de predicción): las variables epidemiológicas predictoras corresponden a la misma semana epidemiológica que el target (enfoque de estimación contemporánea / nowcasting semanal). Para un pronóstico anticipado de t+1 semana o más, deben emplearse valores rezagados (t-1, t-2) o pronósticos previos de dichas covariables, lo que constituye la principal extensión natural del trabajo.")
+    bullet(doc, "Sesgo de reporte: la vigilancia puede variar por capacidad de registro, cambios de definición de caso o contexto sanitario (p. ej., COVID-19 en 2020–2021).")
+    bullet(doc, "Muestreo: se usó una muestra estratificada de 6,000 filas por costo computacional; el script de preparación y el pipeline admiten escalar al agregado completo de 33,937 registros.")
+    bullet(doc, "Modelado y métricas: se trató el conteo como regresión continua; el MAPE requiere excluir observaciones en cero (ver Anexo D) y es sensible a denominadores pequeños. Para operación real conviene evaluar Poisson/Negative Binomial, intervalos de predicción y validación temporal (walk-forward).")
+    bullet(doc, "Ética y privacidad: se usaron únicamente datos abiertos y agregados publicados por el MINSA, sin información personal identificable. Se respeta la licencia y finalidad pública de la fuente y se cita su procedencia exacta.")
+    bullet(doc, "Requisitos de cómputo y despliegue: todo el flujo se ejecutó en CPU estándar (sin GPU), con "
+           + (f"{resumen['tiempo_ejecucion_seg']:.0f} segundos" if resumen.get("tiempo_ejecucion_seg") else "≈2–3 minutos")
+           + f" de tiempo total de pipeline (incluye 70 ajustes GridSearchCV con 5 folds). Los modelos exportados (.joblib, < 1 MB) se cargan directamente en Python para inferencia por lote sobre nuevas semanas del CSV de vigilancia.")
+    bullet(doc, "Trabajo futuro: incorporar clima (SENAMHI), vacunación e INEI (tasas por 10 mil menores de 5 años), variables rezagadas para pronóstico semanal prospectivo, validación temporal walk-forward y un tablero de alerta temprana.")
 
-# Footer con numero de pagina
-footer = sec.footer
-fp = footer.paragraphs[0]
-fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-run = fp.add_run("Proyecto Integrador — UNA Puno | Página ")
-run.font.size = Pt(8)
-fld = OxmlElement("w:fldSimple")
-fld.set(qn("w:instr"), "PAGE")
-fp._p.append(fld)
+    h(doc, "4.9. Reproducibilidad", 2)
+    p(doc, "Estructura del proyecto publicada en GitHub (" + REPO_URL + "):")
+    add_table(doc, ["Ruta", "Descripción"], [
+        ["requirements.txt", "Dependencias de Python con versiones exactas verificadas."],
+        ["codigo/config.yaml", "Parámetros, semilla, rutas, URL/SHA-256 oficial, features, modelos y split."],
+        ["codigo/preparar_datos.py", "Descarga opcional del CSV oficial crudo, agregación y muestreo estratificado reproducible."],
+        ["codigo/pipeline.py", "Pipeline end-to-end (validación → EDA → modelo → evaluación → diagnóstico → artefactos)."],
+        ["codigo/generar_informe.py", "Generación automática del informe DOCX (lee video/enlace.txt para QR y portada)."],
+        ["datos/dataset_ira_minsa_modelado.csv", "Muestra estratificada usada directamente por el pipeline (6,000 filas)."],
+        ["datos/dataset_ira_minsa_real.csv", "Agregado departamental semanal con variables derivadas (33,937 filas)."],
+        ["datos/trazabilidad_datos.json", "Hashes SHA-256 de datasets, URL oficial y conteos de filas/nulos para auditoría."],
+        ["datos/datos_abiertos_vigilancia_iras_2000_2025.csv", "CSV crudo original (141.6 MB): NO incluido en GitHub (>100 MB); se obtiene con --descargar."],
+        ["resultados/", "Métricas, predicciones, importancia, error por segmento, modelos .joblib, resumen JSON."],
+        ["figuras/", "Figuras del EDA, diagrama de flujo, evaluación y QR del video."],
+        ["video/enlace.txt y Grabacion.mp4", "Enlace público del video de sustentación y copia local de la grabación."],
+    ], widths=[6.6, 9.6], fontsize=8)
+    p(doc, "Pasos de ejecución (PowerShell o terminal estándar, desde la raíz del repositorio; no requieren ejecutar preparar_datos.py si se usan los CSV ya incluidos):")
+    bullet(doc, "1) Instalar dependencias: py -m pip install -r requirements.txt")
+    bullet(doc, "2) (Opcional, si se quiere regenerar todo desde cero desde el crudo oficial) py codigo/preparar_datos.py --descargar")
+    bullet(doc, "3) Ejecutar modelado, métricas y figuras: py codigo/pipeline.py")
+    bullet(doc, "4) Generar informe DOCX: py codigo/generar_informe.py")
+    p(doc, f"La semilla {resumen['semilla']} garantiza resultados reproducibles: en nuestro entorno la ejecución completa del pipeline tomó {resumen.get('tiempo_ejecucion_seg', 0):.1f} segundos en CPU y reprodujo exactamente los R² reportados.")
 
-try:
-    doc.save(OUT)
-except PermissionError:
-    # El archivo esta abierto en Word: se guarda una version nueva.
-    OUT = OUT.with_name(OUT.stem + "_v2.docx")
-    doc.save(OUT)
-print("Informe generado:", OUT)
+    # ============================ 5. Forma y condiciones ============================
+    h(doc, "5. Forma y Condiciones de Entrega", 1)
+    p(doc, "A continuación se declara el estado de cumplimiento de las condiciones de entrega establecidas en la guía del curso (informe físico, repositorio, enlace/QR del video, duración y permisos de acceso):")
+    add_table(doc, ["Condición", "Estado / evidencia"], [
+        ["Informe físico impreso y anillado/encuadernado", "Documento final generado en tamaño A4 (archivos Informe_Tecnico_Proyecto_Integrador_ENTREGA_FINAL.pdf y .docx) listo para impresión y anillado/encuadernado con la estructura de la guía."],
+        ["Enlace al repositorio de código", "Repositorio público en GitHub: " + REPO_URL + " (código completo, configuración YAML, preparación de datos, datasets derivados, resultados, figuras e informe)."],
+        ["Enlace directo al video visible en la primera página", VIDEO_PUBLICO],
+        ["Código QR en la primera página hacia el video", "Incluido en la portada; codifica directamente la URL pública de Google Drive del video (verificado mediante decodificación automática)."],
+        ["Duración del video: máxima y estricta de 10 minutos (≤10 min)", "Cumplido: duración verificada del video = " + VIDEO_DURACION + " (≈4.7 minutos), inferior al límite máximo de 10:00 minutos establecido en la guía y en la rúbrica (≤10 min)."],
+        ["Plataforma y permisos: Google Drive con acceso «cualquier persona con el enlace»", "Alojado en Google Drive; acceso público comprobado de forma anónima (el enlace de visualización y el de descarga responden HTTP 200 sin inicio de sesión ni pantalla de solicitud de acceso)."],
+    ], widths=[6.0, 10.2], fontsize=8.5, link_cells={(2, 1): VIDEO_PUBLICO})
+    p(doc, "Tanto el enlace impreso en la portada como el código QR dirigen directamente al archivo de video en Google Drive. El código fuente y los resultados reproducibles se encuentran íntegramente en el repositorio de GitHub citado.")
+
+    # ============================ 6. Criterios de evaluación ============================
+    h(doc, "6. Criterios de Evaluación (Escala Vigesimal - 20 puntos)", 1)
+    p(doc, "Se detalla la correspondencia entre los criterios de la rúbrica oficial y la evidencia concreta incluida en este paquete. La calificación final corresponde al docente.")
+    add_table(doc, ["Criterio", "Evidencia en este informe", "Pts máx"], [
+        ["1. Dataset y Formulación", "Datos reales MINSA/CDC (2.34 M registros, 2000–2025), muestra estratificada 6,000; objetivo claro; ORCID visible en portada; partición 70/15/15 sin fuga.", "2"],
+        ["2. EDA y Preprocesamiento", "EDA con estadísticos, faltantes/outliers, series, estacionalidad, correlaciones y multicolinealidad (Figs. 1–6); ColumnTransformer (StandardScaler + OneHotEncoder) encapsulado en Pipeline.", "4"],
+        ["3. Modelado de Regresión y Métricas", "RLM, KNNR, DTR, RFR, ANNR, Ridge y GradientBoosting con GridSearchCV (CV=5); R², MSE, RMSE, MAE y MAPE reportados en validación y prueba; residuos (Q-Q, Breusch-Pagan, normalidad), error por segmento e importancia.", "4"],
+        ["4. Informe Físico y Template", "Documento A4 completo con portada según guía, ORCID, enlace/QR en primera página y secciones 1–6, tablas/gráficos interpretados, limitaciones/ética y trazabilidad; listo para impresión limpia y anillado.", "4"],
+        ["5. Sustentación (Video 10 min) y Permisos", "Video en Google Drive con duración 00:04:41 (≤ 10 min); enlace directo impreso y código QR en la primera página; acceso público abierto sin restricciones verificado.", "4"],
+        ["6. Complejidad y Relevancia", "Framework modular (config.yaml + 3 scripts Python), datos reales de salud pública con SHA-256 y trazabilidad, hallazgos accionables y discusión crítica de limitaciones/ética.", "2"],
+    ], widths=[4.0, 10.6, 1.6], fontsize=8.3)
+    p(doc, "Puntaje máximo total según la rúbrica: 20 puntos (la calificación la asigna el docente).", bold=True)
+
+    # ============================ Referencias ============================
+    doc.add_page_break()
+    h(doc, "Referencias", 1)
+    refs = [
+        "Breiman, L. (2001). Random forests. Machine Learning, 45(1), 5–32. https://doi.org/10.1023/A:1010933404324",
+        "Centro Nacional de Epidemiología, Prevención y Control de Enfermedades – MINSA. (2026). Vigilancia epidemiológica de Infecciones Respiratorias Agudas (IRA), 2000–2025 [Conjunto de datos]. Plataforma Nacional de Datos Abiertos del Perú. https://www.datosabiertos.gob.pe/dataset/vigilancia-epidemiologica-de-infecciones-respiratorias-agudas-ira",
+        "Friedman, J. H. (2001). Greedy function approximation: A gradient boosting machine. Annals of Statistics, 29(5), 1189–1232.",
+        "Hastie, T., Tibshirani, R., & Friedman, J. (2009). The elements of statistical learning: Data mining, inference, and prediction (2nd ed.). Springer.",
+        "Hunter, J. D. (2007). Matplotlib: A 2D graphics environment. Computing in Science & Engineering, 9(3), 90–95. https://doi.org/10.1109/MCSE.2007.55",
+        "McKinney, W. (2010). Data structures for statistical computing in Python. Proceedings of the 9th Python in Science Conference, 56–61. https://doi.org/10.25080/Majora-92bf1922-00a",
+        "Pedregosa, F., Varoquaux, G., Gramfort, A., Michel, V., Thirion, B., Grisel, O., et al. (2011). Scikit-learn: Machine learning in Python. Journal of Machine Learning Research, 12, 2825–2830.",
+        "Universidad Nacional del Altiplano. (2026). Guía del Proyecto Integrador: Pipeline End-to-End de Ciencia de Datos y Modelado de Regresión [Documento del curso PY3_ICD].",
+    ]
+    for r in refs:
+        par = doc.add_paragraph(r)
+        par.paragraph_format.first_line_indent = Cm(-0.6)
+        par.paragraph_format.left_indent = Cm(0.6)
+        par.paragraph_format.space_after = Pt(4)
+        for run in par.runs:
+            run.font.size = Pt(9.5)
+
+    # ============================ Anexos ============================
+    h(doc, "Anexos", 1)
+    h(doc, "Anexo A. Diccionario de variables del dataset fuente (MINSA/CDC)", 2)
+    add_table(doc, ["Campo", "Descripción"], [
+        ["departamento", "Departamento del registro (se consolida en 25 departamentos tras normalización)."],
+        ["provincia", "Provincia del registro."],
+        ["distrito", "Distrito del registro (nivel de desagregación original del CSV crudo)."],
+        ["ano", "Año epidemiológico (2000–2025)."],
+        ["semana", "Semana epidemiológica (1–53)."],
+        ["sub_reg_nt", "Subregión de notificación / código interno de reporte."],
+        ["ubigeo", "Código UBIGEO (identificador geográfico INEI de 6 dígitos)."],
+        ["ira_no_neumonia", "Casos de IRA no neumonía (predictor contemporáneo)."],
+        ["neumonias_men5", "Casos de neumonía en menores de 5 años (target principal)."],
+        ["neumonias_60mas", "Casos de neumonía en adultos de 60 años a más."],
+        ["hospitalizados_men5", "Hospitalizados por neumonía en menores de 5 años (target secundario)."],
+        ["hospitalizados_60mas", "Hospitalizados por neumonía en personas de 60 años a más."],
+        ["defunciones_men5", "Defunciones por neumonía en menores de 5 años (excluida de features del target principal por cercanía al evento)."],
+        ["defunciones_60mas", "Defunciones por neumonía en personas de 60 años a más."],
+    ], widths=[4.6, 11.6], fontsize=8.5)
+
+    h(doc, "Anexo B. Resumen consolidado de métricas en prueba (ordenado por R² test)", 2)
+    rows = []
+    for exp_name, etiqueta_corta in [("neumonias_men5", "neumonias_men5"), ("hospitalizados_men5", "hospitalizados_men5")]:
+        sub = met[met["experimento"] == exp_name].sort_values("test_R2", ascending=False)
+        for _, r in sub.iterrows():
+            rows.append([etiqueta_corta, r["modelo"], fmt(r["test_R2"]), fmt(r["test_MSE"], 2), fmt(r["test_RMSE"], 2), fmt(r["test_MAE"], 2), fmt(r["test_MAPE"], 2)])
+    add_table(doc, ["Experimento", "Modelo", "R²", "MSE", "RMSE", "MAE", "MAPE (%)"], rows,
+              widths=[4.2, 3.6, 1.5, 1.9, 1.8, 1.6, 1.6], fontsize=8)
+
+    h(doc, "Anexo C. Hiperparámetros seleccionados (mejor configuración por modelo en train)", 2)
+    for exp_name in ["neumonias_men5", "hospitalizados_men5"]:
+        p(doc, f"Experimento: {exp_name}", bold=True, size=9.5, space_after=3)
+        rows = []
+        for model, params in EXP[exp_name]["ajustes"].items():
+            rows.append([model, json.dumps(params, ensure_ascii=False) if params else "— (sin búsqueda; modelo lineal sin hiperparámetros ajustados)"])
+        add_table(doc, ["Modelo", "Hiperparámetros (GridSearchCV cv=5, scoring = neg_mean_squared_error)"], rows,
+                  widths=[3.8, 12.4], fontsize=8)
+        doc.add_paragraph().paragraph_format.space_after = Pt(2)
+
+    h(doc, "Anexo D. Nota metodológica sobre MAPE en conteos con ceros", 2)
+    p(doc, f"El objetivo es un conteo entero semanal que admite valores cero. En la muestra completa de modelado, neumonias_men5 tiene {ea['ceros_total_pct']:.2f}% de observaciones iguales a cero ({ea['ceros_test_pct']:.2f}% en el subconjunto de prueba), mientras que hospitalizados_men5 tiene {eb['ceros_total_pct']:.2f}% en total ({eb['ceros_test_pct']:.2f}% en prueba). Si se divide por el valor real cero (o se usa un épsilon artificial minúsculo como 10⁻⁹), el MAPE se dispara artificialmente a miles de millones de por ciento y deja de ser interpretable.")
+    p(doc, f"Por ello, en este proyecto MAPE se define de manera transparente como el promedio del error porcentual absoluto calculado únicamente sobre observaciones con valor real estrictamente positivo (y > 0): MAPE = 100 × mean(|y − ŷ| / y) para el subconjunto con y > 0. Con este criterio, el mejor modelo obtiene MAPE test de {fmt(row_a['test_MAPE'], 2)}% en neumonías <5 y {fmt(row_b['test_MAPE'], 2)}% en hospitalizados <5. Estos porcentajes son mayores que el error relativo global porque en departamentos con conteos bajos (mediana = 15 casos/semana; P25 = 6) incluso un error absoluto pequeño de 4 casos representa un porcentaje grande (p. ej., 4/6 = 66.7%). Por ello, MAPE debe interpretarse siempre junto con RMSE y MAE (y para las observaciones con y = 0 se recomienda reportar tasa de falsos positivos en trabajo futuro).")
+
+    h(doc, "Anexo E. Evidencia de ejecución, reproducibilidad e integridad de datos", 2)
+    p(doc, f"Semilla: {resumen['semilla']}. Muestras modeladas: {resumen['n_muestras']:,}. Fuente: {resumen['fuente']}")
+    p(doc, f"Archivo de entrada directa de pipeline.py: {resumen['archivo_fuente']}. Agregado completo del que proviene: {resumen['archivo_agregado']}. CSV crudo oficial (no versionado por exceder 100 MB): {resumen['csv_crudo_no_versionado']}.", size=9.5)
+    p(doc, f"URL oficial de descarga del crudo: {resumen.get('url_crudo')}. SHA-256 verificado del CSV crudo oficial (141,633,838 bytes): {resumen.get('sha256_crudo')}.", size=9)
+    if trazabilidad:
+        p(doc, f"SHA-256 de datos/dataset_ira_minsa_real.csv (33,937 filas): {trazabilidad.get('sha256_dataset_ira_minsa_real_csv')}", size=9)
+        p(doc, f"SHA-256 de datos/dataset_ira_minsa_modelado.csv (6,000 filas): {trazabilidad.get('sha256_dataset_ira_minsa_modelado_csv')}", size=9)
+    p(doc, "Los artefactos generados por pipeline.py (modelos .joblib, metricas_consolidadas.csv con métricas de validación y prueba, predicciones, importancia, error por segmento, figuras .png y resumen.json) se encuentran publicados en las carpetas resultados/ y figuras/ del repositorio.", size=9.5)
+
+    # Footer con numeración de páginas
+    footer = sec.footer
+    fp = footer.paragraphs[0]
+    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = fp.add_run("Proyecto Integrador – ICD UNA Puno | Raúl Yana Machaca | Página ")
+    run.font.size = Pt(8)
+    fld = OxmlElement("w:fldSimple")
+    fld.set(qn("w:instr"), "PAGE")
+    fp._p.append(fld)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        doc.save(out_path)
+        final_path = out_path
+    except PermissionError:
+        final_path = out_path.with_name(out_path.stem + "_nuevo.docx")
+        doc.save(final_path)
+    print("Informe DOCX guardado en:", final_path)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Genera el informe técnico final en DOCX.")
+    ap.add_argument("--salida", type=Path, default=OUT_DEFAULT, help="Ruta de salida del DOCX.")
+    args = ap.parse_args()
+    construir_documento(args.salida.resolve())
+
+
+if __name__ == "__main__":
+    main()

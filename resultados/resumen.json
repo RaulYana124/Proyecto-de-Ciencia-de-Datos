@@ -1,86 +1,119 @@
 {
   "semilla": 20261221,
-  "n_muestras": 240,
-  "advertencia": "Datos SINTETICOS con fines academicos. No son registros del hospital ni resultados empiricos.",
+  "n_muestras": 6000,
+  "fuente": "MINSA/CDC - Plataforma Nacional de Datos Abiertos (datosabiertos.gob.pe). Vigilancia epidemiológica IRA 2000-2025.",
+  "archivo_fuente": "datos/dataset_ira_minsa_modelado.csv",
+  "archivo_agregado": "datos/dataset_ira_minsa_real.csv",
+  "csv_crudo_no_versionado": "datos/datos_abiertos_vigilancia_iras_2000_2025.csv (141.6 MB; se descarga con preparar_datos.py --descargar)",
+  "url_crudo": "https://www.datosabiertos.gob.pe/sites/default/files/datos_abiertos_vigilancia_iras_2000_2025.csv",
+  "pagina_fuente": "https://www.datosabiertos.gob.pe/dataset/vigilancia-epidemiologica-de-infecciones-respiratorias-agudas-ira",
+  "sha256_crudo": "8745ca115585fb23eaf8157eb2dc41474b25b8d4c9ac7ebf02a98a3b3cb5bb34",
+  "calidad_datos": {
+    "filas_leidas_csv": 6000,
+    "filas_con_nulos_eliminadas": 0,
+    "filas_semana_fuera_rango_eliminadas": 0,
+    "duplicados_clave_eliminados": 0,
+    "filas_validas_finales": 6000,
+    "departamentos": 25,
+    "anio_min": 2000,
+    "anio_max": 2025,
+    "nulos_restantes": 0
+  },
+  "criterio_seleccion_modelo": "Mayor R² en validación; hiperparámetros por GridSearchCV (k=5) dentro de train.",
+  "tiempo_ejecucion_seg": 136.72,
   "experimentos": {
-    "conocimiento": {
-      "mejor_modelo": "Ridge",
+    "neumonias_men5": {
+      "mejor_modelo": "GradientBoosting",
       "ajustes": {
         "RLM": {},
         "KNNR": {
-          "n_neighbors": 9
+          "n_neighbors": 5
         },
         "DTR": {
-          "max_depth": 3,
-          "min_samples_leaf": 5
+          "max_depth": null,
+          "min_samples_leaf": 10
         },
         "RFR": {
-          "max_depth": 8
+          "max_depth": null,
+          "min_samples_leaf": 1
+        },
+        "ANNR": {
+          "alpha": 0.0001,
+          "learning_rate_init": 0.01
+        },
+        "Ridge": {
+          "alpha": 10.0
+        },
+        "GradientBoosting": {
+          "learning_rate": 0.1,
+          "max_depth": 5,
+          "n_estimators": 200
+        }
+      },
+      "n_train": 4199,
+      "n_val": 900,
+      "n_test": 901,
+      "bp_lm": 228.20919056635657,
+      "bp_p": 1.4651927505595947e-51,
+      "norm_k2": 260.99351536372126,
+      "norm_p": 2.1182549624375806e-57,
+      "ceros_total_pct": 4.316666666666666,
+      "ceros_val_pct": 6.444444444444445,
+      "ceros_test_pct": 3.4406215316315207,
+      "criterio_seleccion": "mayor R2 en validacion",
+      "resumen": {
+        "media_objetivo": 28.3345,
+        "mediana_objetivo": 15.0,
+        "std_objetivo": 39.78178865010178,
+        "min_objetivo": 0.0,
+        "max_objetivo": 321.0
+      }
+    },
+    "hospitalizados_men5": {
+      "mejor_modelo": "GradientBoosting",
+      "ajustes": {
+        "RLM": {},
+        "KNNR": {
+          "n_neighbors": 5
+        },
+        "DTR": {
+          "max_depth": 10,
+          "min_samples_leaf": 10
+        },
+        "RFR": {
+          "max_depth": null,
+          "min_samples_leaf": 1
         },
         "ANNR": {
           "alpha": 0.001,
-          "hidden_layer_sizes": [
-            16
-          ]
+          "learning_rate_init": 0.001
         },
         "Ridge": {
           "alpha": 10.0
         },
         "GradientBoosting": {
-          "learning_rate": 0.05,
+          "learning_rate": 0.1,
+          "max_depth": 5,
           "n_estimators": 100
         }
       },
-      "n_train": 167,
-      "n_val": 36,
-      "n_test": 37,
-      "bp_lm": 1.163781663521581,
-      "bp_p": 0.28068263515753644,
-      "resumen_medias": {
-        "media_objetivo": 5.052083333333333,
-        "media_score_actitud": 6.05,
-        "pct_actitud_positiva": 80.41666666666667,
-        "pct_conocimiento_bueno": 15.416666666666668
-      }
-    },
-    "actitud": {
-      "mejor_modelo": "Ridge",
-      "ajustes": {
-        "RLM": {},
-        "KNNR": {
-          "n_neighbors": 9
-        },
-        "DTR": {
-          "max_depth": 3,
-          "min_samples_leaf": 5
-        },
-        "RFR": {
-          "max_depth": 8
-        },
-        "ANNR": {
-          "alpha": 0.01,
-          "hidden_layer_sizes": [
-            16
-          ]
-        },
-        "Ridge": {
-          "alpha": 10.0
-        },
-        "GradientBoosting": {
-          "learning_rate": 0.05,
-          "n_estimators": 100
-        }
-      },
-      "n_train": 167,
-      "n_val": 36,
-      "n_test": 37,
-      "bp_lm": 0.09343404519644416,
-      "bp_p": 0.7598560463837809,
-      "resumen_medias": {
-        "media_objetivo": 6.05,
-        "media_score_actitud": 6.05,
-        "pct_actitud_positiva": 80.41666666666667,
-        "pct_conocimiento_bueno": 15.416666666666668
+      "n_train": 4199,
+      "n_val": 900,
+      "n_test": 901,
+      "bp_lm": 197.1409896053697,
+      "bp_p": 8.785245895422939e-45,
+      "norm_k2": 203.07672240183115,
+      "norm_p": 7.988220218319652e-45,
+      "ceros_total_pct": 16.8,
+      "ceros_val_pct": 18.666666666666668,
+      "ceros_test_pct": 18.312985571587127,
+      "criterio_seleccion": "mayor R2 en validacion",
+      "resumen": {
+        "media_objetivo": 8.7765,
+        "mediana_objetivo": 4.0,
+        "std_objetivo": 14.01389593569716,
+        "min_objetivo": 0.0,
+        "max_objetivo": 129.0
       }
     }
   }

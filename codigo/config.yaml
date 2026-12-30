@@ -1,41 +1,48 @@
 # Configuración del framework reproducible - Proyecto Integrador ICD (UNA-Puno)
-# Toda ejecución usa semilla fija. Los datos modelados son SIMULADOS (ver README).
+# Fuente de datos: MINSA/CDC - Datos Abiertos (vigilancia epidemiológica IRA), 2000-2025.
 
 semilla: 20261221
-n_muestras: 240
+muestra_n: 6000
+
+url_crudo: https://www.datosabiertos.gob.pe/sites/default/files/datos_abiertos_vigilancia_iras_2000_2025.csv
+sha256_crudo: 8745ca115585fb23eaf8157eb2dc41474b25b8d4c9ac7ebf02a98a3b3cb5bb34
+pagina_fuente: https://www.datosabiertos.gob.pe/dataset/vigilancia-epidemiologica-de-infecciones-respiratorias-agudas-ira
 
 rutas:
-  datos_sinteticos: datos/dataset_sintetico.csv
-  datos_secundarios: datos/datos_secundarios_minsa.csv
+  datos_crudos: datos/datos_abiertos_vigilancia_iras_2000_2025.csv
+  datos_modelado: datos/dataset_ira_minsa_modelado.csv
+  datos_completo: datos/dataset_ira_minsa_real.csv
   figuras: figuras
   resultados: resultados
 
-# Objetivo principal (continuo, escala 0-8 del instrumento de Neyra García, 2024)
-target_primary: score_conocimiento
+# Objetivo principal: neumonías en menores de 5 años (conteo semanal por departamento)
+target_primary: neumonias_men5
 features_primary:
-  - edad_madre
-  - escolaridad
-  - ocupacion
-  - estado_civil
-  - edad_niño
-  - sexo_niño
-  - score_actitud_cognitiva
-  - score_actitud_conductual
-  - score_actitud_afectiva
+  - ano
+  - semana
+  - mes_aprox
+  - trimestre
+  - es_invierno_andino
+  - departamento
+  - ira_no_neumonia
+  - neumonias_60mas
+  - hospitalizados_60mas
+  - defunciones_60mas
 
-# Objetivo complementario (continuo, escala 0-9 del instrumento)
-target_secondary: score_actitud
+# Objetivo secundario: hospitalizados por neumonía en menores de 5 años
+target_secondary: hospitalizados_men5
 features_secondary:
-  - edad_madre
-  - escolaridad
-  - ocupacion
-  - estado_civil
-  - edad_niño
-  - sexo_niño
-  - score_prevencion
-  - score_manifestaciones
-  - score_factores
-  - score_complicaciones
+  - ano
+  - semana
+  - mes_aprox
+  - trimestre
+  - es_invierno_andino
+  - departamento
+  - ira_no_neumonia
+  - neumonias_men5
+  - neumonias_60mas
+  - hospitalizados_60mas
+  - defunciones_60mas
 
 split:
   train: 0.70
